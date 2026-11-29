@@ -46,7 +46,7 @@ export default function DashboardLayout({ children }) {
             {mounted && theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
           </button>
 
-          {user && (
+          {mounted && user && (
             <div className="relative">
               <button
                 onClick={() => setDropdownOpen(!dropdownOpen)}

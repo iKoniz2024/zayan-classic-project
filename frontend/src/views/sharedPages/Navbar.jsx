@@ -145,7 +145,7 @@ const Navbar = () => {
                             )}
                         </Link>
 
-                        {user ? (
+                        {mounted && user ? (
                             <div className="relative">
                                 <button
                                     type="button"
@@ -457,9 +457,9 @@ const Navbar = () => {
                                 className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
                             >
                                 <ShoppingCart className="size-4" />
-                                Cart {cartCount > 0 && `(${cartCount})`}
+                                Cart {mounted && cartCount > 0 ? `(${cartCount})` : ""}
                             </Link>
-                            {user ? (
+                            {mounted && user ? (
                                 <>
                                     <div className="rounded-lg bg-muted/50 px-4 py-3">
                                         <p className="text-sm font-semibold text-foreground truncate">{user?.name}</p>

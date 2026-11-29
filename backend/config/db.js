@@ -5,13 +5,13 @@ const { warmUpCache } = require("../utils/cache");
 
 try {
     dns.setServers(['8.8.8.8', '8.8.4.4']);
-} catch (e) {}
+} catch (e) { }
 
 const dbUser = encodeURIComponent(process.env.DB_USER || "");
 const dbPass = encodeURIComponent(process.env.DB_PASS || "");
 
 // Using standard MongoDB URI to bypass DNS SRV blocking issues or environment variable
-const uri = process.env.MONGODB_URI || `mongodb://${dbUser}:${dbPass}@cluster0-shard-00-00.bb41v.mongodb.net:27017,cluster0-shard-00-01.bb41v.mongodb.net:27017,cluster0-shard-00-02.bb41v.mongodb.net:27017/?authSource=admin&replicaSet=atlas-imfz1t-shard-0&tls=true`;
+const uri = process.env.MONGODB_URI || `mongodb://${dbUser}:${dbPass}@cluster0-shard-00-00.iud5m.mongodb.net:27017,cluster0-shard-00-01.iud5m.mongodb.net:27017,cluster0-shard-00-02.iud5m.mongodb.net:27017/?ssl=true&replicaSet=atlas-6125aw-shard-0&authSource=admin`;
 
 const client = new MongoClient(uri, {
     serverApi: {
@@ -26,7 +26,7 @@ let db;
 async function connectDB() {
     if (db) return db;
     await client.connect();
-    db = client.db("fasionHouse");
+    db = client.db("zayanClassicShop");
 
     console.log("MongoDB Connected");
 
