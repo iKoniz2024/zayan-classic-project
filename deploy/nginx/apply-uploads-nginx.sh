@@ -4,9 +4,17 @@ set -Eeuo pipefail
 UPLOADS_DIR="${UPLOADS_DIR:-/home/ubuntu/zayan-classic-project/backend/uploads}"
 DOMAIN="${DOMAIN:-zayanclassic.com}"
 
-ACTIVE_CONF="$(sudo grep -rl "$DOMAIN" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | xargs -r sudo grep -l "listen 443" | head -n 1)"
+ACTIVE_CONF=""
+while IFS= read -r candidate; do
+  [ -n "$candidate" ] || continue
+  if sudo grep -q "$DOMAIN" "$candidate" 2>/dev/null && sudo grep -q "listen 443" "$candidate" 2>/dev/null; then
+    ACTIVE_CONF="$(readlink -f "$candidate" 2>/dev/null || echo "$candidate")"
+    break
+  fi
+done < <(find -L /etc/nginx/sites-enabled /etc/nginx/conf.d -maxdepth 2 -type f 2>/dev/null || true)
+
 if [ -z "$ACTIVE_CONF" ] || [ ! -f "$ACTIVE_CONF" ]; then
-  echo "ERROR: Could not locate active 443 SSL Nginx config for $DOMAIN" >&2
+  echo "ERROR: Could not locate active 443 SSL Nginx config for $DOMAIN under /etc/nginx/sites-enabled or /etc/nginx/conf.d" >&2
   exit 1
 fi
 
