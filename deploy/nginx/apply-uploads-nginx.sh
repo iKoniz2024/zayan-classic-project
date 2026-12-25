@@ -28,13 +28,20 @@ BACKUP_CONF="${ACTIVE_CONF}.bak.$(date +%F-%H%M%S)"
 sudo cp "$ACTIVE_CONF" "$BACKUP_CONF"
 echo "Backed up Nginx config to $BACKUP_CONF"
 
+MODIFIED=0
 rollback_nginx() {
+  local exit_code=$?
+  if [ "$exit_code" -eq 0 ] || [ "$MODIFIED" -eq 0 ]; then
+    return 0
+  fi
   echo "ERROR: Rolling back Nginx config to $BACKUP_CONF..." >&2
-  sudo cp "$BACKUP_CONF" "$ACTIVE_CONF"
+  sudo cp "$BACKUP_CONF" "$ACTIVE_CONF" || true
   sudo nginx -t && sudo systemctl reload nginx || true
-  exit 1
+  exit "$exit_code"
 }
-trap rollback_nginx ERR
+trap rollback_nginx EXIT
+
+MODIFIED=1
 
 sudo node -e '
 const fs = require("fs");
@@ -82,12 +89,36 @@ fs.writeFileSync(confPath, conf, "utf8");
 sudo nginx -t
 sudo systemctl reload nginx
 
-# Verify missing image NEVER gets immutable caching
+# 1. Verify sample image returns 200 with immutable Cache-Control
+if [ -n "$SAMPLE_IMG" ]; then
+  REL_SAMPLE="${SAMPLE_IMG#$UPLOADS_DIR}"
+  SAMPLE_HDRS="$(curl -sI --max-time 5 "https://$DOMAIN/uploads$REL_SAMPLE")"
+  echo "$SAMPLE_HDRS" | grep -qiE "^HTTP/[0-9.]+ 200" || {
+    echo "ERROR: Sample image did not return 200: https://$DOMAIN/uploads$REL_SAMPLE" >&2
+    exit 1
+  }
+  echo "$SAMPLE_HDRS" | grep -qiE "^cache-control:.*immutable" || {
+    echo "ERROR: Sample image missing immutable Cache-Control" >&2
+    exit 1
+  }
+fi
+
+# 2. Verify missing image returns 404 without immutable caching
 MISSING_HDRS="$(curl -sI --max-time 5 "https://$DOMAIN/uploads/nonexistent-check-404.jpg")"
-echo "$MISSING_HDRS" | grep -qi "404"
+echo "$MISSING_HDRS" | grep -qiE "^HTTP/[0-9.]+ 404" || {
+  echo "ERROR: Missing image did not return 404" >&2
+  exit 1
+}
 if echo "$MISSING_HDRS" | grep -qi "immutable"; then
   echo "ERROR: 404 response unexpectedly received immutable Cache-Control" >&2
   exit 1
 fi
+
+# 3. Verify path traversal using curl --path-as-is is denied (403/404)
+TRAVERSAL_HDRS="$(curl --path-as-is -sI --max-time 5 "https://$DOMAIN/uploads/../.env")"
+echo "$TRAVERSAL_HDRS" | grep -qiE "^HTTP/[0-9.]+ (403|404)" || {
+  echo "ERROR: Path traversal check did not return 403 or 404" >&2
+  exit 1
+}
 
 echo "Nginx /uploads/ patch applied and verified successfully."
