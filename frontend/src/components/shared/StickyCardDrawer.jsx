@@ -1,5 +1,7 @@
 "use client";
 
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, usePathname } from "next/navigation";
@@ -157,7 +159,7 @@ export default function StickyCartDrawer() {
               {items.map((item, idx) => (
                 <div key={`${item.productId || item._id}-${item.size || ""}-${item.color || ""}-${idx}`} className="flex items-start gap-3 rounded-3xl border border-border bg-card p-3">
                   {item.thumbnail ? (
-                    <img src={item.thumbnail} alt={item.title || "Product"} className="h-16 w-16 rounded-lg object-cover" />
+                    <OptimizedImage width={64} height={64} loading="lazy" src={item.thumbnail} alt={item.title || "Product"} className="h-16 w-16 rounded-lg object-cover" />
                   ) : (
                     <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground/30">
                       <ShoppingCart className="size-6" />

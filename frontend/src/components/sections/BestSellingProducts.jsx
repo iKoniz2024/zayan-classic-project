@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { getBestSellingProducts } from "@/services/product.api";
 import { Skeleton } from "@/components/ui/skeleton";
 import ProductCard from "./ProductCard";
@@ -26,13 +26,7 @@ function BestSellingSkeleton() {
   );
 }
 
-import { Helmet } from "react-helmet-async";
-import useSettings from "@/hooks/useSettings";
-import usePageTitle from "@/hooks/usePageTitle";
-
 export default function BestSellingProducts({ initialData }) {
-  const { siteName } = useSettings();
-  usePageTitle("Best Selling Products");
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -52,11 +46,8 @@ export default function BestSellingProducts({ initialData }) {
 
   return (
     <section id="best-selling" className="bg-background pb-16 pt-6 sm:pb-20 sm:pt-8">
-      <Helmet>
-        <title>{siteName ? `Best Selling Products | ${siteName}` : "Best Selling Products - Fashion House"}</title>
-      </Helmet>
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 16 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
@@ -69,7 +60,7 @@ export default function BestSellingProducts({ initialData }) {
           <p className="mx-auto mt-3 max-w-lg text-sm text-muted-foreground sm:text-base">
             Our most popular products loved by customers.
           </p>
-        </motion.div>
+        </m.div>
 
         {showSkeleton ? (
           <BestSellingSkeleton />

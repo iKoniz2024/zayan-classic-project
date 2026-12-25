@@ -1,5 +1,7 @@
 "use client";
 
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
 import Link from 'next/link';
 import { useState } from "react";
 
@@ -67,11 +69,12 @@ export default function FlashSaleProductCard({ product, index, maxStock }) {
         >
           <div className="flex h-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg">
             <div className="relative overflow-hidden bg-muted aspect-square">
-              <img
+              <OptimizedImage
                 src={product.thumbnail || product.images?.[0] || undefined}
                 alt={product.title}
-                className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
-                loading="lazy"
+                fill
+                sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
+                className="object-cover transition-transform duration-500 group-hover:scale-110"
               />
 
               {hasDiscount && (

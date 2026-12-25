@@ -13,6 +13,20 @@ const geistMono = Geist_Mono({
 
 import { getApiUrl } from "@/utils/getApiUrl";
 
+async function fetchPublicSettings() {
+  try {
+    const apiUrl = getApiUrl();
+    const res = await fetch(`${apiUrl}/settings`, {
+      next: { revalidate: 3600 }, // Cache for 1 hour
+      signal: AbortSignal.timeout(1500),
+    });
+    if (res.ok) return await res.json();
+  } catch {
+    // If backend is cold/slow, don't block initial page load
+  }
+  return null;
+}
+
 export async function generateMetadata() {
   const defaultMetadata = {
     title: {
@@ -26,29 +40,20 @@ export async function generateMetadata() {
     },
   };
 
-  try {
+  const data = await fetchPublicSettings();
+  if (data) {
     const apiUrl = getApiUrl();
-    const res = await fetch(`${apiUrl}/settings`, {
-      next: { revalidate: 3600 }, // Cache for 1 hour
-      signal: AbortSignal.timeout(1500),
-    });
-    
-    if (res.ok) {
-      const data = await res.json();
-      defaultMetadata.icons = {
-        icon: `${apiUrl}/settings/logo`,
-        shortcut: `${apiUrl}/settings/logo`,
-        apple: `${apiUrl}/settings/logo`,
+    defaultMetadata.icons = {
+      icon: `${apiUrl}/settings/logo`,
+      shortcut: `${apiUrl}/settings/logo`,
+      apple: `${apiUrl}/settings/logo`,
+    };
+    if (data?.siteName) {
+      defaultMetadata.title = {
+        default: `${data.siteName} | Premium Fashion & Clothing`,
+        template: `%s | ${data.siteName}`,
       };
-      if (data?.siteName) {
-        defaultMetadata.title = {
-          default: `${data.siteName} | Premium Fashion & Clothing`,
-          template: `%s | ${data.siteName}`,
-        };
-      }
     }
-  } catch (error) {
-    // If backend is cold/slow, don't block initial page load
   }
 
   return defaultMetadata;
@@ -57,7 +62,8 @@ export async function generateMetadata() {
 import Providers from "@/components/Providers";
 import MainLayout from "@/layouts/MainLayout";
 
-export default function RootLayout({ children }) {
+export default async function RootLayout({ children }) {
+  const initialSettings = await fetchPublicSettings();
   return (
     <html
       lang="en"
@@ -65,7 +71,7 @@ export default function RootLayout({ children }) {
       suppressHydrationWarning
     >
       <body className="min-h-full flex flex-col" suppressHydrationWarning>
-        <Providers>
+        <Providers initialSettings={initialSettings}>
           {children}
         </Providers>
       </body>

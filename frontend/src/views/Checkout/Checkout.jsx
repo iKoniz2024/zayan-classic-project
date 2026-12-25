@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
+import { useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from 'next/navigation';
 
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -116,8 +118,22 @@ export default function Checkout({ children }) {
   const shipping = isInsideDhaka ? SHIPPING_INSIDE_DHAKA : SHIPPING_OUTSIDE_DHAKA;
   const total = totalPrice + shipping;
 
+  const trackedCheckoutKeyRef = useRef("");
+  const checkoutCartKey = items.map((i) => `${i.productId}:${i.quantity}:${i.size || ""}:${i.color || ""}`).join("|");
+  const idempotencyKeyRef = useRef("");
+  const idempotencyCartKeyRef = useRef("");
+
+  if (checkoutCartKey && idempotencyCartKeyRef.current !== checkoutCartKey) {
+    idempotencyCartKeyRef.current = checkoutCartKey;
+    idempotencyKeyRef.current =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   useEffect(() => {
-    if (items.length > 0) {
+    if (items.length > 0 && checkoutCartKey !== trackedCheckoutKeyRef.current) {
+      trackedCheckoutKeyRef.current = checkoutCartKey;
       trackMetaPixelEvent("InitiateCheckout", {
         value: Number(Number(total || 0).toFixed(2)),
         currency: "BDT",
@@ -126,25 +142,32 @@ export default function Checkout({ children }) {
         num_items: Number(totalItems || 1),
       });
     }
-  }, [items.length]);
+  }, [checkoutCartKey, items, total, totalItems]);
 
   const orderMutation = useMutation({
-    mutationFn: createGuestOrder,
-    onSuccess: (data) => {
+    mutationFn: (payload) => createGuestOrder(payload, idempotencyKeyRef.current),
+    onSuccess: (data, variables) => {
+      idempotencyKeyRef.current = "";
+      idempotencyCartKeyRef.current = "";
       toast.success("Order placed successfully!");
 
-      // Client-side Purchase event
-      trackMetaPixelEvent("Purchase", {
-        value: Number(Number(total || 0).toFixed(2)),
-        currency: "BDT",
-        content_type: "product",
-        content_ids: items.map((i) => String(i.productId || "")),
-        contents: items.map((i) => ({
-          id: String(i.productId || ""),
-          quantity: Number(i.quantity || 1),
-        })),
-        num_items: Number(totalItems || 1),
-      });
+      // Client-side Purchase event with matching order_<id> eventID for CAPI deduplication
+      trackMetaPixelEvent(
+        "Purchase",
+        {
+          value: Number(Number(total || 0).toFixed(2)),
+          currency: "BDT",
+          content_type: "product",
+          content_ids: items.map((i) => String(i.productId || "")),
+          contents: items.map((i) => ({
+            id: String(i.productId || ""),
+            quantity: Number(i.quantity || 1),
+          })),
+          num_items: Number(totalItems || 1),
+        },
+        `order_${data.insertedId}`,
+        { sendServer: false }
+      );
 
       if (cart?.isDirect) {
         clearDirectOrder();
@@ -153,6 +176,12 @@ export default function Checkout({ children }) {
         refetchCartCount(0);
       }
       
+      if (typeof window !== "undefined" && variables?.shippingAddress?.phone && data?.insertedId) {
+        try {
+          sessionStorage.setItem(`zayan_order_phone_${data.insertedId}`, variables.shippingAddress.phone);
+        } catch {}
+      }
+
       router.push(`/orders/${data.insertedId}`);
     },
     onError: (err) => {
@@ -373,7 +402,7 @@ export default function Checkout({ children }) {
                 <div className="mb-4 max-h-60 space-y-3 overflow-y-auto">
                   {items.map((item) => (
                     <div key={item.productId} className="flex items-center gap-2 sm:gap-3 overflow-hidden">
-                      <img
+                      <OptimizedImage width={48} height={48} loading="lazy"
                         src={item.thumbnail}
                         alt={item.title}
                         className="size-10 sm:size-12 shrink-0 rounded-lg object-cover"

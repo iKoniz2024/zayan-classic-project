@@ -1,6 +1,7 @@
 "use client";
 
 import Link from 'next/link';
+import OptimizedImage from "@/components/ui/OptimizedImage";
 import { useMemo } from "react";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -86,13 +87,14 @@ export default function Categories({ initialData }) {
                   href={`/products?category=${cat.slug}`}
                   className="group block text-center"
                 >
-                  <div className="aspect-square overflow-hidden rounded-full border border-border bg-muted transition-all duration-300 group-hover:border-foreground/30 group-hover:shadow-md">
+                  <div className="relative aspect-square overflow-hidden rounded-full border border-border bg-muted transition-all duration-300 group-hover:border-foreground/30 group-hover:shadow-md">
                     {cat.image ? (
-                      <img
+                      <OptimizedImage
                         src={cat.image}
                         alt={cat.name}
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-110"
-                        loading="lazy"
+                        fill
+                        sizes="(max-width: 768px) 25vw, 15vw"
+                        className="object-cover transition-transform duration-300 group-hover:scale-110"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-muted-foreground">

@@ -81,18 +81,14 @@ const login = async (req, res) => {
         res.cookie("accessToken", accessToken, {
             httpOnly: true,
             secure: process.env.NODE_ENV === "production",
-            sameSite: process.env.NODE_ENV === "production"
-                ? "none"
-                : "lax",
+            sameSite: "lax",
             maxAge: 24 * 60 * 60 * 1000 // 1 day
         });
 
         res.cookie("refreshToken", refreshToken, {
             httpOnly: true,
             secure: process.env.NODE_ENV === "production",
-            sameSite: process.env.NODE_ENV === "production"
-                ? "none"
-                : "lax",
+            sameSite: "lax",
             maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
         });
 
@@ -167,9 +163,10 @@ const refreshToken = async (req, res) => {
 
         const usersCollection = db.collection("users");
 
-        const user = await usersCollection.findOne({
-            _id: new ObjectId(decoded.id)
-        });
+        const user = await usersCollection.findOne(
+            { _id: new ObjectId(decoded.id) },
+            { projection: { _id: 1, email: 1, role: 1 } }
+        );
 
        if (!user) {
     return res.status(404).json({

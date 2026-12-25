@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter, useParams } from 'next/navigation';
+import OptimizedImage from "@/components/ui/OptimizedImage";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -221,9 +222,11 @@ export default function AdminOrderDetails({ children }) {
               <div className="divide-y divide-border">
                 {order.items?.map((item, index) => (
                   <div key={index} className="flex gap-4 py-3 first:pt-0 last:pb-0">
-                    <img
+                    <OptimizedImage
                       src={item.colorImage || item.thumbnail}
                       alt={item.title}
+                      width={64}
+                      height={64}
                       className="size-16 shrink-0 rounded-lg object-cover border border-border"
                     />
                     <div className="min-w-0 flex-1">

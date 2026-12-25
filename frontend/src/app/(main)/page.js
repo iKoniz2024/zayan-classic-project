@@ -1,3 +1,4 @@
+import { unstable_noStore as noStore } from "next/cache";
 import Home from "@/views/Home/Home";
 import { getApiUrl } from "@/utils/getApiUrl";
 
@@ -17,6 +18,7 @@ async function fetchWithTimeout(url, revalidateSec, timeoutMs = 6000) {
   } catch (err) {
     // Non-blocking fallback
   }
+  noStore();
   return null;
 }
 

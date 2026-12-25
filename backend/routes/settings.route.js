@@ -8,6 +8,7 @@ const {
 
 const validate = require("../middlewares/validate");
 const verifyToken = require("../middlewares/verifyToken");
+const { verifyOptionalToken } = require("../middlewares/verifyToken");
 const verifyAdmin = require("../middlewares/verifyAdmin");
 
 const {
@@ -16,7 +17,7 @@ const {
 
 const router = express.Router();
 
-router.get("/", getSettings);
+router.get("/", verifyOptionalToken, getSettings);
 router.get("/logo", getSettingsLogo);
 
 router.patch(

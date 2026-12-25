@@ -1,7 +1,14 @@
 const { getDB } = require("../config/db");
 const { ObjectId } = require("mongodb");
-const { withCache, clearCache } = require("../utils/cache");
+const { withCache, clearCache, clearCacheByPrefix } = require("../utils/cache");
+
+const invalidateCategoryCaches = () => {
+    clearCache("categoriesWithCounts");
+    clearCache("productsCatalog");
+    clearCacheByPrefix("categories_");
+};
 const { buildIdQuery } = require("../utils/buildIdQuery");
+const { processImage, safeDeleteCloudinaryImage } = require("../utils/imageStorage");
 
 const createCategory = async (req, res) => {
     try {
@@ -11,14 +18,14 @@ const createCategory = async (req, res) => {
         const category = {
             name: req.body.name.trim(),
             slug: req.body.slug.trim(),
-            image: req.body.image || "",
+            image: await processImage(req.body.image || "", "categories"),
             children: req.body.children || [],
             createdAt: new Date(),
             updatedAt: new Date()
         };
 
         const result = await categoriesCollection.insertOne(category);
-        clearCache();
+        invalidateCategoryCaches();
 
         res.status(201).send({
             message: "Category created successfully",
@@ -78,14 +85,16 @@ const getAllCategories = async (req, res) => {
 
         const query = {};
         if (search) {
-            query.$or = [
-                { name: { $regex: search, $options: "i" } },
-                { slug: { $regex: search, $options: "i" } }
-            ];
+            const escapedSearch = String(search).trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            if (escapedSearch) {
+                query.$or = [
+                    { name: { $regex: escapedSearch, $options: "i" } },
+                    { slug: { $regex: escapedSearch, $options: "i" } }
+                ];
+            }
         }
 
-        const cacheKey = `categories_${page}_${limit}_${search}`;
-        const result = await withCache(cacheKey, 300, async () => {
+        const fetchCategories = async () => {
             if (page && limit) {
                 const skip = (page - 1) * limit;
                 const totalCategories = await categoriesCollection.countDocuments(query);
@@ -111,7 +120,14 @@ const getAllCategories = async (req, res) => {
 
                 return categories;
             }
-        });
+        };
+
+        // Do not cache arbitrary search queries or deep/oversized pagination to prevent unbounded cache growth
+        const isCacheable = !search && (!page || (page >= 1 && page <= 50)) && (!limit || (limit >= 1 && limit <= 100));
+        const cacheKey = `categories_${page || "all"}_${limit || "all"}`;
+        const result = isCacheable
+            ? await withCache(cacheKey, 300, fetchCategories)
+            : await fetchCategories();
 
         res.send(result);
 
@@ -148,13 +164,16 @@ const updateCategory = async (req, res) => {
         const db = getDB();
         const categoriesCollection = db.collection("categories");
 
+        const updatePayload = {
+            ...req.body,
+            ...(req.body.image !== undefined && { image: await processImage(req.body.image, "categories") }),
+            updatedAt: new Date()
+        };
+
         const result = await categoriesCollection.updateOne(
             buildIdQuery(id),
             {
-                $set: {
-                    ...req.body,
-                    updatedAt: new Date()
-                }
+                $set: updatePayload
             }
         );
 
@@ -162,7 +181,7 @@ const updateCategory = async (req, res) => {
             return res.status(404).send({ message: "Category not found" });
         }
 
-        clearCache();
+        invalidateCategoryCaches();
         res.send({ message: "Category updated successfully" });
 
     } catch (error) {
@@ -177,13 +196,18 @@ const deleteCategory = async (req, res) => {
         const db = getDB();
         const categoriesCollection = db.collection("categories");
 
+        const existing = await categoriesCollection.findOne(buildIdQuery(id), { projection: { _id: 1, image: 1 } });
         const result = await categoriesCollection.deleteOne(buildIdQuery(id));
 
         if (result.deletedCount === 0) {
             return res.status(404).send({ message: "Category not found" });
         }
 
-        clearCache();
+        if (existing?.image) {
+            safeDeleteCloudinaryImage(db, existing.image, existing._id).catch(() => {});
+        }
+
+        invalidateCategoryCaches();
         res.send({ message: "Category deleted successfully" });
 
     } catch (error) {

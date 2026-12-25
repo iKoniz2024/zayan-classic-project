@@ -11,13 +11,15 @@ export const getOrderById = async (id) => {
   return data;
 };
 
-export const createOrder = async (payload) => {
-  const { data } = await axiosSecure.post("/orders", payload);
+export const createOrder = async (payload, idempotencyKey) => {
+  const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {};
+  const { data } = await axiosSecure.post("/orders", payload, { headers });
   return data;
 };
 
-export const createGuestOrder = async (payload) => {
-  const { data } = await axiosPublic.post("/orders/guest", payload);
+export const createGuestOrder = async (payload, idempotencyKey) => {
+  const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {};
+  const { data } = await axiosPublic.post("/orders/guest", payload, { headers });
   return data;
 };
 
@@ -31,8 +33,8 @@ export const cancelOrder = async (id) => {
   return data;
 };
 
-export const getAllOrders = async () => {
-  const { data } = await axiosSecure.get("/orders/all");
+export const getAllOrders = async (params = {}) => {
+  const { data } = await axiosSecure.get("/orders/all", { params });
   return data;
 };
 
@@ -47,7 +49,7 @@ export const updateOrderStatus = async (id, orderStatus) => {
 };
 
 export const sendOrderInvoice = async (orderId) => {
-  const { data } = await axiosPublic.post(`/orders/${orderId}/invoice`);
+  const { data } = await axiosSecure.post(`/orders/${orderId}/invoice`);
   return data;
 };
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { CartContext } from "./cartContextValue";
 import { getLocalCartCount } from "@/utils/localCart";
 
@@ -11,8 +11,13 @@ export function CartProvider({ children }) {
     setCartCount(count);
   }, []);
 
+  const value = useMemo(
+    () => ({ cartCount, refetchCartCount }),
+    [cartCount, refetchCartCount]
+  );
+
   return (
-    <CartContext.Provider value={{ cartCount, refetchCartCount }}>
+    <CartContext.Provider value={value}>
       {children}
     </CartContext.Provider>
   );

@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
+import OptimizedImage from "@/components/ui/OptimizedImage";
 
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -18,11 +19,13 @@ import {
   Calendar,
   ShoppingBag,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Helmet } from "react-helmet-async";
 import useSettings from "@/hooks/useSettings";
-import { trackOrder } from "@/services/order.api";
+import { useAuth } from "@/hooks/useAuth";
+import { trackOrder, getOrderById } from "@/services/order.api";
 import { Button } from "@/components/ui/Button";
+import Input from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatBDT } from "@/utils/currency";
 
@@ -119,11 +122,10 @@ function ProgressTracker({ status }) {
           <div key={step} className="flex flex-1 items-center">
             <div className="flex flex-col items-center">
               <div
-                className={`relative z-10 flex size-8 items-center justify-center rounded-full border-2 transition-all duration-300 sm:size-9 ${
-                  isActive
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background text-muted-foreground"
-                } ${isCurrent ? "ring-2 ring-primary/20 ring-offset-2 ring-offset-background" : ""}`}
+                className={`relative z-10 flex size-8 items-center justify-center rounded-full border-2 transition-all duration-300 sm:size-9 ${isActive
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-background text-muted-foreground"
+                  } ${isCurrent ? "ring-2 ring-primary/20 ring-offset-2 ring-offset-background" : ""}`}
               >
                 {i < activeIdx ? (
                   <Check className="size-4" />
@@ -132,18 +134,16 @@ function ProgressTracker({ status }) {
                 )}
               </div>
               <span
-                className={`mt-1.5 text-[10px] font-medium capitalize sm:text-xs ${
-                  isActive ? "text-foreground" : "text-muted-foreground"
-                }`}
+                className={`mt-1.5 text-[10px] font-medium capitalize sm:text-xs ${isActive ? "text-foreground" : "text-muted-foreground"
+                  }`}
               >
                 {step}
               </span>
             </div>
             {i < STATUS_STEPS.length - 1 && (
               <div
-                className={`mx-1 h-0.5 flex-1 sm:mx-2 ${
-                  i < activeIdx ? "bg-primary" : "bg-border"
-                }`}
+                className={`mx-1 h-0.5 flex-1 sm:mx-2 ${i < activeIdx ? "bg-primary" : "bg-border"
+                  }`}
               />
             )}
           </div>
@@ -155,9 +155,24 @@ function ProgressTracker({ status }) {
 
 export default function OrderDetails({ children }) {
   const { siteName } = useSettings();
+  const { user } = useAuth();
   const { id } = useParams();
   const router = useRouter();
   const [copied, setCopied] = useState(false);
+  const [guestPhone, setGuestPhone] = useState("");
+  const [phoneInput, setPhoneInput] = useState("");
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && id && !user) {
+      try {
+        const saved = sessionStorage.getItem(`zayan_order_phone_${id}`) || "";
+        if (saved) {
+          setGuestPhone(saved);
+          setPhoneInput(saved);
+        }
+      } catch { }
+    }
+  }, [id, user]);
 
   const copyOrderId = () => {
     if (id) {
@@ -168,11 +183,51 @@ export default function OrderDetails({ children }) {
     }
   };
 
+  const canQuery = Boolean(id && (user || guestPhone.trim().length >= 7));
   const { data: order, isLoading } = useQuery({
-    queryKey: ["order", id],
-    queryFn: () => trackOrder({ orderId: id?.toLowerCase() }),
-    enabled: !!id,
+    queryKey: ["order", id, user?._id || guestPhone],
+    queryFn: () =>
+      user
+        ? getOrderById(id)
+        : trackOrder({ orderId: id?.toLowerCase(), phone: guestPhone.trim() }),
+    enabled: canQuery,
   });
+
+  if (!user && !guestPhone) {
+    return (
+      <div className="min-h-screen bg-linear-to-b from-background via-background to-muted/20 px-4 py-16 sm:px-6 lg:px-8">
+        <Helmet>
+          <title>{`Verify Order | ${siteName}`}</title>
+        </Helmet>
+        <div className="mx-auto max-w-md rounded-xl border border-border bg-card p-6 shadow-sm">
+          <h1 className="text-lg font-bold text-foreground">Verify Your Phone Number</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Enter the phone number used when placing this order to view its details.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (phoneInput.trim().length < 7) {
+                toast.error("Please enter a valid phone number");
+                return;
+              }
+              setGuestPhone(phoneInput.trim());
+            }}
+            className="mt-4 space-y-3"
+          >
+            <Input
+              value={phoneInput}
+              onChange={(e) => setPhoneInput(e.target.value)}
+              placeholder="e.g. 017XXXXXXXX"
+            />
+            <Button type="submit" className="w-full">
+              View Order Details
+            </Button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -314,9 +369,11 @@ export default function OrderDetails({ children }) {
                         className="group flex gap-4 rounded-xl border border-border bg-muted/20 p-3 transition-colors hover:bg-muted/40 sm:p-4"
                       >
                         <div className="relative shrink-0">
-                          <img
+                          <OptimizedImage
                             src={item.colorImage || item.thumbnail}
                             alt={item.title}
+                            width={80}
+                            height={80}
                             className="size-16 rounded-xl object-cover ring-1 ring-border transition-transform group-hover:scale-105 sm:size-20"
                           />
                           <span className="absolute -right-1 -top-1 flex size-5 items-center justify-center rounded-full bg-primary text-[9px] font-bold text-primary-foreground">
@@ -373,8 +430,8 @@ export default function OrderDetails({ children }) {
                         {order.deliveryArea === "inside_dhaka"
                           ? "(Dhaka)"
                           : order.deliveryArea === "outside_dhaka"
-                          ? "(Outside Dhaka)"
-                          : ""}
+                            ? "(Outside Dhaka)"
+                            : ""}
                       </span>
                       <span>{formatBDT(order.shippingCost > 0 ? order.shippingCost : (order.deliveryArea === "inside_dhaka" ? 60 : 120))}</span>
                     </div>
@@ -415,11 +472,10 @@ export default function OrderDetails({ children }) {
                 </p>
                 <div className="mt-2">
                   <span
-                    className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-semibold capitalize ${
-                      order.paymentStatus === "paid"
-                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400"
-                        : "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400"
-                    }`}
+                    className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-semibold capitalize ${order.paymentStatus === "paid"
+                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400"
+                      : "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400"
+                      }`}
                   >
                     {order.paymentStatus}
                   </span>

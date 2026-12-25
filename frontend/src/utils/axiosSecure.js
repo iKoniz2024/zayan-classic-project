@@ -3,11 +3,14 @@ import { getApiUrl } from "./getApiUrl";
 
 const axiosSecure = axios.create({
   baseURL: getApiUrl(),
+  timeout: 15000,
   withCredentials: true,
   headers: {
     "Content-Type": "application/json",
   },
 });
+
+let refreshPromise = null;
 
 axiosSecure.interceptors.request.use((config) => {
   config.baseURL = getApiUrl();
@@ -29,17 +32,23 @@ axiosSecure.interceptors.response.use(
     ) {
       originalRequest._retry = true;
       try {
-        // Send a request to refresh the token
-        await axios.post(
-          `${getApiUrl()}/auth/refresh-token`,
-          {},
-          { withCredentials: true }
-        );
+        if (!refreshPromise) {
+          refreshPromise = axios
+            .post(
+              `${getApiUrl()}/auth/refresh-token`,
+              {},
+              { withCredentials: true, timeout: 15000 }
+            )
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
+        await refreshPromise;
         // Retry the original request
         return axiosSecure(originalRequest);
       } catch (refreshError) {
-        // If refresh fails, redirect to login
-        if (typeof window !== "undefined") {
+        // If refresh fails, redirect to login (unless already on /login)
+        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
           window.location.href = "/login";
         }
         return Promise.reject(refreshError);

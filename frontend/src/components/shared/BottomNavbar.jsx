@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import OptimizedImage from "@/components/ui/OptimizedImage";
 import {
   House,
   LayoutGrid,
@@ -211,9 +212,11 @@ export default function BottomNavbar() {
                           className="flex items-center gap-3 min-w-0 flex-1 group"
                         >
                           {cat.image ? (
-                            <img
+                            <OptimizedImage
                               src={cat.image}
                               alt={cat.name}
+                              width={40}
+                              height={40}
                               className="size-10 rounded-xl object-cover border border-border/60 shrink-0"
                             />
                           ) : (
@@ -268,9 +271,11 @@ export default function BottomNavbar() {
                               >
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   {childImage ? (
-                                    <img
+                                    <OptimizedImage
                                       src={childImage}
                                       alt={childName}
+                                      width={24}
+                                      height={24}
                                       className="size-6 rounded-md object-cover border border-border/40 shrink-0"
                                     />
                                   ) : (

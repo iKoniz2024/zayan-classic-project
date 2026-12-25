@@ -1,8 +1,10 @@
 "use client";
 
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
 import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import RelatedProducts from "@/components/sections/RelatedProducts";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -129,11 +131,14 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
     }
   }, [product?._id]);
 
+  const trackedViewProductIdRef = useRef("");
+
   useEffect(() => {
     if (id) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
-    if (product && product._id) {
+    if (product && product._id && trackedViewProductIdRef.current !== String(product._id)) {
+      trackedViewProductIdRef.current = String(product._id);
       const currentPrice = product.discountPercentage > 0
         ? Number((product.price * (1 - product.discountPercentage / 100)).toFixed(2))
         : Number(product.price || 0);
@@ -356,8 +361,8 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
             Size Measurement
           </div>
           <div className="p-2">
-            <img
-              src={product.sizeChart}
+            <OptimizedImage
+              width={600} height={400} loading="lazy" src={product.sizeChart}
               alt="Size Measurement"
               className="w-full h-auto object-contain rounded"
             />
@@ -397,8 +402,8 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
           {/* Left - Images lg:w-[35%] */}
           <div className="flex flex-col gap-3 lg:w-[35%]">
             <div className="relative overflow-hidden border border-border bg-muted">
-              <img
-                src={mainDisplayImage}
+              <OptimizedImage
+                width={600} height={750} priority src={mainDisplayImage}
                 alt={product.title}
                 className="aspect-4/5 w-full object-cover"
               />
@@ -425,8 +430,8 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
                       : "border-border hover:border-muted-foreground/50"
                       }`}
                   >
-                    <img
-                      src={img}
+                    <OptimizedImage
+                      width={80} height={80} loading="lazy" src={img}
                       alt={`${product.title} ${i + 1}`}
                       className="h-full w-full object-cover"
                     />
@@ -488,8 +493,8 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
                           }`}
                       >
                         <div className="size-10 overflow-hidden rounded border border-border bg-muted shrink-0">
-                          <img
-                            src={colorObj.image || product.thumbnail}
+                          <OptimizedImage
+                            width={40} height={40} loading="lazy" src={colorObj.image || product.thumbnail}
                             alt={colorObj.name}
                             className="h-full w-full object-cover"
                           />

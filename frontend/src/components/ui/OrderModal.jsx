@@ -1,5 +1,7 @@
 "use client";
 
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
 import { useRouter } from 'next/navigation';
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
@@ -149,8 +151,8 @@ export default function OrderModal({ product, open, onClose }) {
             {/* Image Preview & Compact Header for Mobile */}
             <div className="flex items-center gap-3 sm:block sm:shrink-0">
               <div className="size-20 sm:size-44 shrink-0 overflow-hidden rounded-xl border border-border bg-muted">
-                <img
-                  src={previewImage}
+                <OptimizedImage
+                  width={176} height={176} loading="lazy" src={previewImage}
                   alt={product.title}
                   className="h-full w-full object-cover"
                 />
@@ -219,8 +221,8 @@ export default function OrderModal({ product, open, onClose }) {
                           }`}
                         >
                           <div className="size-7 sm:size-8 overflow-hidden rounded border border-border bg-muted shrink-0">
-                            <img
-                              src={colorObj.image || product.thumbnail}
+                            <OptimizedImage
+                              width={32} height={32} loading="lazy" src={colorObj.image || product.thumbnail}
                               alt={colorObj.name}
                               className="h-full w-full object-cover"
                             />

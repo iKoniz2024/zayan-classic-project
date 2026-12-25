@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
+import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { ShoppingCart, Trophy, Sparkles, Star, Flame } from "lucide-react";
 import { getRelatedProducts, getProductById } from "@/services/product.api";
 import { Badge } from "@/components/ui/badge";
@@ -48,18 +50,35 @@ function CompactProductCard({ product, index }) {
   const activeBadgeKey = product.badge;
   const activeBadgeInfo = activeBadgeKey ? badgeConfig[activeBadgeKey] : null;
 
+  const prefetchTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    };
+  }, []);
+
   const handlePrefetch = () => {
-    if (product?._id) {
+    if (!product?._id || queryClient.getQueryData(["product", product._id])) return;
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = setTimeout(() => {
       queryClient.prefetchQuery({
         queryKey: ["product", product._id],
         queryFn: () => getProductById(product._id),
       });
+    }, 150);
+  };
+
+  const cancelPrefetch = () => {
+    if (prefetchTimerRef.current) {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
     }
   };
 
   return (
     <>
-      <motion.div
+      <m.div
         custom={index}
         initial="hidden"
         whileInView="visible"
@@ -79,7 +98,7 @@ function CompactProductCard({ product, index }) {
             href={`/product/${product._id}`}
             className="relative block aspect-square w-full overflow-hidden bg-muted"
             onMouseEnter={handlePrefetch}
-            onTouchStart={handlePrefetch}
+            onMouseLeave={cancelPrefetch}
           >
             {/* Badges */}
             {activeBadgeInfo && (
@@ -102,12 +121,12 @@ function CompactProductCard({ product, index }) {
               </div>
             )}
 
-            <img
+            <OptimizedImage
               src={product.thumbnail || product.images?.[0] || undefined}
               alt={product.title}
-              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-              loading="lazy"
-              decoding="async"
+              fill
+              sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"
+              className="object-cover transition-transform duration-500 group-hover:scale-105"
             />
 
             {isOutOfStock && (
@@ -149,7 +168,7 @@ function CompactProductCard({ product, index }) {
             </button>
           )}
         </div>
-      </motion.div>
+      </m.div>
 
       {!isAdmin && (
         <OrderModal
@@ -213,7 +232,7 @@ export default function RelatedProducts({ currentProduct, initialData }) {
 
   return (
     <section className="mt-14 border-t border-border/80 pt-10">
-      <motion.div
+      <m.div
         initial={{ opacity: 0, y: 16 }}
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true }}
@@ -223,7 +242,7 @@ export default function RelatedProducts({ currentProduct, initialData }) {
         <h2 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
           Related Products
         </h2>
-      </motion.div>
+      </m.div>
 
       {relatedProducts.length > 0 ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">

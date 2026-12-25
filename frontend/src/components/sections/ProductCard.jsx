@@ -1,14 +1,15 @@
 "use client";
 
 import Link from 'next/link';
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { Trophy, Flame, Star } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { formatBDT } from "@/utils/currency";
 import OrderModal from "@/components/ui/OrderModal";
 import { useQueryClient } from "@tanstack/react-query";
+import OptimizedImage from "@/components/ui/OptimizedImage";
 import { getProductById } from "@/services/product.api";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -74,18 +75,35 @@ export default function ProductCard({ product, index, badge }) {
 
   const effectiveBadge = badge !== undefined ? badge : product.badge;
 
+  const prefetchTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    };
+  }, []);
+
   const handlePrefetch = () => {
-    if (product?._id) {
+    if (!product?._id || queryClient.getQueryData(["product", product._id])) return;
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = setTimeout(() => {
       queryClient.prefetchQuery({
         queryKey: ["product", product._id],
         queryFn: () => getProductById(product._id),
       });
+    }, 150);
+  };
+
+  const cancelPrefetch = () => {
+    if (prefetchTimerRef.current) {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
     }
   };
 
   return (
     <>
-      <motion.div
+      <m.div
         custom={index}
         initial="hidden"
         whileInView="visible"
@@ -103,14 +121,16 @@ export default function ProductCard({ product, index, badge }) {
           href={`/product/${product._id}`}
           className="group block h-full"
           onMouseEnter={handlePrefetch}
-          onTouchStart={handlePrefetch}
+          onMouseLeave={cancelPrefetch}
         >
           <div className={`flex h-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm transition-all duration-300 hover:-translate-y-1 hover:shadow-lg ${badgeConfig[effectiveBadge]?.ring ?? ""}`}>
             <div className="relative aspect-square overflow-hidden bg-muted">
-              <img
+              <OptimizedImage
+                fill
+                sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
                 src={product.thumbnail || product.images?.[0] || undefined}
                 alt={product.title}
-                className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
+                className="object-cover transition-transform duration-500 group-hover:scale-110"
                 loading="lazy"
                 decoding="async"
               />
@@ -194,7 +214,7 @@ export default function ProductCard({ product, index, badge }) {
             )}
           </div>
         </Link>
-      </motion.div>
+      </m.div>
 
       {!isAdmin && (
         <OrderModal

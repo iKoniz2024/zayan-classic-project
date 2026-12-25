@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from "react";
+import OptimizedImage from "@/components/ui/OptimizedImage";
 
 import { useMutation } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
@@ -202,9 +203,11 @@ function OrderCard({ order, copied, onCopy }) {
           <div className="flex gap-3 overflow-x-auto pb-1">
             {order.items?.slice(0, 6).map((item) => (
               <div key={item.productId} className="group relative shrink-0">
-                <img
+                <OptimizedImage
                   src={item.thumbnail}
                   alt={item.title}
+                  width={72}
+                  height={72}
                   className="size-16 rounded-xl object-cover ring-1 ring-border transition-transform group-hover:scale-105 sm:size-18"
                 />
                 <span className="absolute -right-1 -top-1 flex size-5 items-center justify-center rounded-full bg-primary text-[9px] font-bold text-primary-foreground">
@@ -331,7 +334,8 @@ export default function MyOrders() {
   const { siteName } = useSettings();
   usePageTitle("Track Order");
   const router = useRouter();
-  const [trackValue, setTrackValue] = useState("");
+  const [orderIdInput, setOrderIdInput] = useState("");
+  const [phoneInput, setPhoneInput] = useState("");
   const [order, setOrder] = useState(null);
   const [notFound, setNotFound] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -364,18 +368,13 @@ export default function MyOrders() {
 
   const handleTrack = (e) => {
     e.preventDefault();
-    const val = trackValue.trim();
-    if (!val) {
-      toast.error("Please enter a Phone Number or Invoice Number");
+    const cleanOrderId = orderIdInput.trim().replace(/^#/, "").toLowerCase();
+    const cleanPhone = phoneInput.trim();
+    if (!cleanOrderId || !cleanPhone) {
+      toast.error("Please enter both Order ID and Phone Number");
       return;
     }
-    const clean = val.replace(/^#/, "").toLowerCase();
-    const isPhone = /^[+]?[0-9]{7,15}$/.test(clean.replace(/\s|-/g, ""));
-    if (isPhone) {
-      trackMutation.mutate({ phone: clean });
-    } else {
-      trackMutation.mutate({ orderId: clean });
-    }
+    trackMutation.mutate({ orderId: cleanOrderId, phone: cleanPhone });
   };
 
   return (
@@ -419,9 +418,15 @@ export default function MyOrders() {
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
             <Input
-              value={trackValue}
-              onChange={(e) => setTrackValue(e.target.value)}
-              placeholder="Enter Phone or Invoice Number"
+              value={orderIdInput}
+              onChange={(e) => setOrderIdInput(e.target.value)}
+              placeholder="Order / Invoice ID"
+              className="h-10 sm:h-11 flex-1 text-sm"
+            />
+            <Input
+              value={phoneInput}
+              onChange={(e) => setPhoneInput(e.target.value)}
+              placeholder="Phone Number (e.g. 017XXXXXXXX)"
               className="h-10 sm:h-11 flex-1 text-sm"
             />
             <Button

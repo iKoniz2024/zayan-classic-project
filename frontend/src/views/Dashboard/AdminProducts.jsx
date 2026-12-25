@@ -133,9 +133,18 @@ export default function AdminProducts({ children }) {
   const limit = 10;
 
   const { data, isLoading } = useQuery({
-    queryKey: ["admin-products"],
-    queryFn: getProducts,
-    staleTime: 5 * 60 * 1000,
+    queryKey: ["admin-products", page, search, categoryFilter, stockFilter, discountFilter],
+    queryFn: () =>
+      getProducts({
+        page,
+        limit,
+        search: search || undefined,
+        category: categoryFilter || undefined,
+        stockStatus: stockFilter || undefined,
+        discountStatus: discountFilter || undefined,
+      }),
+    staleTime: 60 * 1000,
+    placeholderData: (prev) => prev,
   });
 
   const { data: categoriesData } = useQuery({
@@ -149,26 +158,10 @@ export default function AdminProducts({ children }) {
 
   const products = useMemo(() => data?.products ?? [], [data]);
 
-  const filteredProducts = useMemo(() => products.filter((product) => {
-    const matchesSearch =
-      product.title.toLowerCase().includes(search.toLowerCase()) ||
-      product.brand?.toLowerCase().includes(search.toLowerCase()) ||
-      product.category?.toLowerCase().includes(search.toLowerCase());
-    const matchesCategory = !categoryFilter || product.category === categoryFilter;
-    const matchesStock =
-      stockFilter === "" ||
-      (stockFilter === "in-stock" && product.stock > 10) ||
-      (stockFilter === "low-stock" && product.stock > 0 && product.stock <= 10) ||
-      (stockFilter === "out-of-stock" && product.stock === 0);
-    const matchesDiscount =
-      discountFilter === "" ||
-      (discountFilter === "with-discount" && product.discountPercentage > 0) ||
-      (discountFilter === "no-discount" && product.discountPercentage === 0);
-    return matchesSearch && matchesCategory && matchesStock && matchesDiscount;
-  }), [products, search, categoryFilter, stockFilter, discountFilter]);
-
-  const totalPages = Math.ceil(filteredProducts.length / limit);
-  const paginatedProducts = filteredProducts.slice((page - 1) * limit, page * limit);
+  const totalProducts = data?.totalProducts ?? products.length;
+  const totalPages = data?.totalPages ?? Math.max(Math.ceil(totalProducts / limit), 1);
+  const paginatedProducts = products;
+  const filteredProducts = products;
 
   const {
     register,
@@ -883,7 +876,7 @@ export default function AdminProducts({ children }) {
             {totalPages > 1 && (
               <div className="flex items-center justify-between border-t border-border px-5 py-3">
                 <p className="text-sm text-muted-foreground">
-                  Showing {((page - 1) * limit) + 1}-{Math.min(page * limit, filteredProducts.length)} of {filteredProducts.length}
+                  Showing {((page - 1) * limit) + 1}-{Math.min(page * limit, totalProducts)} of {totalProducts}
                 </p>
                 <div className="flex items-center gap-2">
                   <Button

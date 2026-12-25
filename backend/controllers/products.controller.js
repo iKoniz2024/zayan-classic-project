@@ -1,7 +1,38 @@
 const { ObjectId } = require("mongodb");
 const { getDB } = require("../config/db");
-const { withCache, clearCache } = require("../utils/cache");
+const {
+    withCache,
+    clearCache,
+    clearCacheKeys,
+    clearCacheByPrefix,
+    buildProductsCatalog: getProductsCatalog,
+    getBestSellingIds
+} = require("../utils/cache");
+
+const isValidCacheableId = (id) => {
+    if (!id) return false;
+    const str = String(id).trim();
+    return ObjectId.isValid(str) || /^\d+$/.test(str);
+};
+
+const invalidateProductCaches = (id) => {
+    clearCacheKeys([
+        "productsCatalog",
+        "newArrivals",
+        "flashSaleProducts",
+        "bestSellingProducts",
+        "bestSellingIdsSet",
+        "featuredProducts",
+        "latestReviews",
+        "categoriesWithCounts"
+    ]);
+    if (id) {
+        clearCache(`product_${id}`);
+    }
+    clearCacheByPrefix("related_");
+};
 const { buildIdQuery } = require("../utils/buildIdQuery");
+const { processProductImages, safeDeleteCloudinaryImage } = require("../utils/imageStorage");
 
 const createProduct = async (req, res) => {
     try {
@@ -35,6 +66,8 @@ const createProduct = async (req, res) => {
         const normalizedStock = Number(stock ?? 0);
         const normalizedMinimumOrderQuantity = Number(minimumOrderQuantity ?? 1);
 
+        const processedImgs = await processProductImages({ thumbnail, images, colors, sizeChart: req.body.sizeChart });
+
         const newProduct = {
             title,
             description,
@@ -67,7 +100,7 @@ const createProduct = async (req, res) => {
             minimumOrderQuantity: normalizedMinimumOrderQuantity,
             sizes: sizes || [],
             sizeMeasurements: sizeMeasurements || [],
-            colors: colors || [],
+            colors: processedImgs.colors || [],
 
             meta: {
                 createdAt: new Date(),
@@ -76,12 +109,13 @@ const createProduct = async (req, res) => {
                 qrCode: ""
             },
 
-            images,
-            thumbnail
+            images: processedImgs.images,
+            thumbnail: processedImgs.thumbnail,
+            ...(processedImgs.sizeChart !== undefined && { sizeChart: processedImgs.sizeChart })
         };
 
         const result = await productsCollection.insertOne(newProduct);
-        clearCache();
+        invalidateProductCaches();
 
         res.status(201).send({
             message: "Product created successfully",
@@ -97,11 +131,11 @@ const createProduct = async (req, res) => {
 };
 
 const getBestSellingProductsInternal = async (db) => {
-    const productsCollection = db.collection("products");
     const ordersCollection = db.collection("orders");
 
     let products = await ordersCollection
         .aggregate([
+            { $match: { orderStatus: { $nin: ["cancelled", "returned"] } } },
             { $unwind: "$items" },
             {
                 $project: {
@@ -128,6 +162,7 @@ const getBestSellingProductsInternal = async (db) => {
                     totalSold: { $sum: "$quantity" }
                 }
             },
+            { $match: { totalSold: { $gt: 0 } } },
             { $sort: { totalSold: -1 } },
             { $limit: 12 },
             {
@@ -167,34 +202,6 @@ const getBestSellingProductsInternal = async (db) => {
         ])
         .toArray();
 
-    if (products.length < 8) {
-        const existingIds = products.map(p => p._id);
-        const needed = 12 - products.length;
-        const extraProducts = await productsCollection
-            .find({ _id: { $nin: existingIds } })
-            .project({
-                description: 0,
-                dimensions: 0,
-                reviews: 0,
-                images: 0,
-                sizeMeasurements: 0,
-                warrantyInformation: 0,
-                shippingInformation: 0,
-                returnPolicy: 0,
-                meta: 0,
-                tags: 0,
-                sku: 0,
-                weight: 0,
-                availabilityStatus: 0,
-                minimumOrderQuantity: 0
-            })
-            .sort({ rating: -1, _id: -1 })
-            .limit(needed)
-            .toArray();
-
-        products = [...products, ...extraProducts];
-    }
-
     return products.map(product => ({
         ...product,
         colors: (product.colors || []).map(c => ({
@@ -206,67 +213,25 @@ const getBestSellingProductsInternal = async (db) => {
     }));
 };
 
-const getBestSellingIds = async (db) => {
-    return await withCache("bestSellingIdsSet", 600, async () => {
-        try {
-            const bestProducts = await getBestSellingProductsInternal(db);
-            return Array.from(new Set(bestProducts.map(p => (p._id ? p._id.toString() : ""))));
-        } catch {
-            return [];
-        }
-    });
-};
-
-const getProductsCatalog = async (db) => {
-    return await withCache("productsCatalog", 300, async () => {
-        const productsCollection = db.collection("products");
-        const prods = await productsCollection
-            .find({})
-            .project({
-                title: 1,
-                price: 1,
-                discountPercentage: 1,
-                stock: 1,
-                thumbnail: 1,
-                colors: 1,
-                category: 1,
-                brand: 1,
-                rating: 1,
-                badge: 1,
-                createdAt: 1,
-                "meta.createdAt": 1
-            })
-            .sort({ _id: -1 })
-            .toArray();
-
-        const bestSellingIds = await getBestSellingIds(db);
-        const bestSellingIdsSet = new Set(bestSellingIds);
-
-        return prods.map(p => ({
-            ...p,
-            colors: (p.colors || []).map(c => ({
-                name: c.name,
-                hex: c.hex,
-                image: c.image && c.image !== p.thumbnail ? c.image : undefined
-            })),
-            badge: p.badge || (bestSellingIdsSet.has(p._id ? p._id.toString() : "") ? "best-seller" : null)
-        }));
-    });
-};
-
 const getAllProducts = async (req, res) => {
     try {
         const db = getDB();
-        const limit = req.query.limit ? parseInt(req.query.limit) : null;
-        const page = req.query.page ? parseInt(req.query.page) : (limit ? 1 : null);
+        const parsedLimit = parseInt(req.query.limit, 10);
+        const limit = Math.min(Math.max(Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 50, 1), 100);
+        const parsedPage = parseInt(req.query.page, 10);
+        const pageNum = Math.max(Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1, 1);
 
         const search = (req.query.search || "").trim();
         const category = (req.query.category || "").trim();
         const brand = (req.query.brand || "").trim();
         const sort = (req.query.sort || "").trim();
+        const stockStatus = (req.query.stockStatus || "").trim();
+        const discountStatus = (req.query.discountStatus || "").trim();
 
-        // High-speed In-Memory Catalog Filter & Search (sub-millisecond)
-        let catalog = await getProductsCatalog(db);
+        // High-speed In-Memory Catalog Filter & Search (catalog is pre-sorted by _id: -1)
+        const baseCatalog = await getProductsCatalog(db);
+        let catalog = baseCatalog;
+        let isDerivedArray = false;
 
         // Filter by category
         if (category) {
@@ -277,6 +242,7 @@ const getAllProducts = async (req, res) => {
                     const pCat = String(p.category).toLowerCase();
                     return catArray.includes(pCat);
                 });
+                isDerivedArray = true;
             }
         }
 
@@ -284,6 +250,31 @@ const getAllProducts = async (req, res) => {
         if (brand) {
             const cleanBrand = brand.toLowerCase();
             catalog = catalog.filter(p => (p.brand || "").toLowerCase() === cleanBrand);
+            isDerivedArray = true;
+        }
+
+        // Filter by stock status (used by AdminProducts)
+        if (stockStatus === "in-stock") {
+            catalog = catalog.filter(p => (Number(p.stock) || 0) > 10);
+            isDerivedArray = true;
+        } else if (stockStatus === "low-stock") {
+            catalog = catalog.filter(p => {
+                const s = Number(p.stock) || 0;
+                return s > 0 && s <= 10;
+            });
+            isDerivedArray = true;
+        } else if (stockStatus === "out-of-stock") {
+            catalog = catalog.filter(p => (Number(p.stock) || 0) === 0);
+            isDerivedArray = true;
+        }
+
+        // Filter by discount status (used by AdminProducts)
+        if (discountStatus === "with-discount") {
+            catalog = catalog.filter(p => (Number(p.discountPercentage) || 0) > 0);
+            isDerivedArray = true;
+        } else if (discountStatus === "no-discount") {
+            catalog = catalog.filter(p => (Number(p.discountPercentage) || 0) === 0);
+            isDerivedArray = true;
         }
 
         // Search by title, brand, category
@@ -298,38 +289,27 @@ const getAllProducts = async (req, res) => {
                         pTitle.includes(term) || pBrand.includes(term) || pCat.includes(term)
                     );
                 });
+                isDerivedArray = true;
             }
         }
 
-        // Sorting
+        // Sorting: avoid cloning or re-sorting for default newest order (already sorted by _id: -1)
         if (sort === "asc") {
-            catalog = [...catalog].sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
+            catalog = (isDerivedArray ? catalog : [...catalog]).sort((a, b) => (Number(a.price) || 0) - (Number(b.price) || 0));
         } else if (sort === "desc") {
-            catalog = [...catalog].sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
-        } else {
-            // Newest default (sorted by _id)
-            catalog = [...catalog].sort((a, b) => String(b._id).localeCompare(String(a._id)));
+            catalog = (isDerivedArray ? catalog : [...catalog]).sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0));
         }
 
         const totalProducts = catalog.length;
-
-        if (limit) {
-            const pageNum = page || 1;
-            const totalPages = Math.ceil(totalProducts / limit) || 1;
-            const skip = (pageNum - 1) * limit;
-            const paginatedProducts = catalog.slice(skip, skip + limit);
-
-            return res.send({
-                totalProducts,
-                currentPage: pageNum,
-                totalPages,
-                products: paginatedProducts,
-            });
-        }
+        const totalPages = Math.ceil(totalProducts / limit) || 1;
+        const skip = (pageNum - 1) * limit;
+        const paginatedProducts = catalog.slice(skip, skip + limit);
 
         return res.send({
             totalProducts,
-            products: catalog,
+            currentPage: pageNum,
+            totalPages,
+            products: paginatedProducts,
         });
 
     } catch (error) {
@@ -343,6 +323,10 @@ const getSingleProduct = async (req, res) => {
         const { id } = req.params;
         const db = getDB();
         const productsCollection = db.collection("products");
+
+        if (!isValidCacheableId(id)) {
+            return res.status(404).send({ message: "Product not found" });
+        }
 
         const result = await withCache(`product_${id}`, 300, () => productsCollection.findOne(buildIdQuery(id)));
 
@@ -361,6 +345,10 @@ const getRelatedProducts = async (req, res) => {
     try {
         const { id } = req.params;
         const db = getDB();
+
+        if (!isValidCacheableId(id)) {
+            return res.status(404).send({ message: "Product not found" });
+        }
 
         const cacheKey = `related_${id}`;
         const related = await withCache(cacheKey, 300, async () => {
@@ -398,8 +386,19 @@ const updateProduct = async (req, res) => {
         const db = getDB();
         const productsCollection = db.collection("products");
 
+        const processedImgs = await processProductImages({
+            thumbnail: req.body.thumbnail,
+            images: req.body.images,
+            colors: req.body.colors,
+            sizeChart: req.body.sizeChart,
+        });
+
         const updatedFields = {
             ...req.body,
+            ...(processedImgs.thumbnail !== undefined && { thumbnail: processedImgs.thumbnail }),
+            ...(processedImgs.images !== undefined && { images: processedImgs.images }),
+            ...(processedImgs.colors !== undefined && { colors: processedImgs.colors }),
+            ...(processedImgs.sizeChart !== undefined && { sizeChart: processedImgs.sizeChart }),
             ...(req.body.price !== undefined && { price: Number(req.body.price) }),
             ...(req.body.discountPercentage !== undefined && { discountPercentage: Number(req.body.discountPercentage) }),
             ...(req.body.stock !== undefined && { stock: Number(req.body.stock) }),
@@ -417,7 +416,7 @@ const updateProduct = async (req, res) => {
             return res.status(404).send({ message: "Product not found" });
         }
 
-        clearCache();
+        invalidateProductCaches(id);
         res.send({ message: "Product updated successfully" });
 
     } catch (error) {
@@ -432,13 +431,28 @@ const deleteProduct = async (req, res) => {
         const db = getDB();
         const productsCollection = db.collection("products");
 
+        const existing = await productsCollection.findOne(buildIdQuery(id), {
+            projection: { _id: 1, thumbnail: 1, images: 1, colors: 1, sizeChart: 1 }
+        });
         const result = await productsCollection.deleteOne(buildIdQuery(id));
 
         if (result.deletedCount === 0) {
             return res.status(404).send({ message: "Product not found" });
         }
 
-        clearCache();
+        if (existing) {
+            const urls = new Set([
+                existing.thumbnail,
+                existing.sizeChart,
+                ...(Array.isArray(existing.images) ? existing.images : []),
+                ...(Array.isArray(existing.colors) ? existing.colors.map(c => c?.image) : []),
+            ].filter(Boolean));
+            for (const url of urls) {
+                safeDeleteCloudinaryImage(db, url, existing._id).catch(() => {});
+            }
+        }
+
+        invalidateProductCaches(id);
         res.send({ message: "Product deleted successfully" });
 
     } catch (error) {
@@ -457,7 +471,7 @@ const getFlashSaleProducts = async (req, res) => {
                 .aggregate([
                     {
                         $match: {
-                            discountPercentage: { $gt: 0 },
+                            discountPercentage: { $gte: 50 },
                             stock: { $gt: 0 }
                         }
                     },
@@ -489,34 +503,6 @@ const getFlashSaleProducts = async (req, res) => {
                     }
                 ])
                 .toArray();
-
-            if (products.length < 8) {
-                const existingIds = products.map(p => p._id);
-                const needed = 12 - products.length;
-                const extra = await productsCollection
-                    .find({ _id: { $nin: existingIds }, stock: { $gt: 0 } })
-                    .project({
-                        description: 0,
-                        dimensions: 0,
-                        reviews: 0,
-                        images: 0,
-                        sizeMeasurements: 0,
-                        warrantyInformation: 0,
-                        shippingInformation: 0,
-                        returnPolicy: 0,
-                        meta: 0,
-                        tags: 0,
-                        sku: 0,
-                        weight: 0,
-                        availabilityStatus: 0,
-                        minimumOrderQuantity: 0
-                    })
-                    .sort({ _id: -1 })
-                    .limit(needed)
-                    .toArray();
-
-                products = [...products, ...extra];
-            }
 
             const maxStock = products.length > 0
                 ? Math.max(...products.map(p => p.stock || 1))
@@ -562,7 +548,7 @@ const getNewArrivals = async (req, res) => {
             const productsCollection = db.collection("products");
 
             const prods = await productsCollection
-                .find({})
+                .find({ stock: { $gt: 0 } })
                 .project({
                     description: 0,
                     dimensions: 0,

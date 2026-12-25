@@ -1,10 +1,29 @@
 "use client";
 
+import { useEffect, Suspense } from "react";
 import Script from "next/script";
+import { usePathname, useSearchParams } from "next/navigation";
 import useSettings from "@/hooks/useSettings";
+import { hasTrackingConsent, trackMetaPixelEvent } from "@/utils/metaPixel";
+
+function MetaPixelPageViewTracker() {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const searchKey = searchParams?.toString() || "";
+
+  useEffect(() => {
+    trackMetaPixelEvent("PageView", {});
+  }, [pathname, searchKey]);
+
+  return null;
+}
 
 export default function MetaPixel() {
   const { metaPixels, metaPixelId } = useSettings();
+
+  if (!hasTrackingConsent()) {
+    return null;
+  }
 
   let pixelIds = [];
 
@@ -41,10 +60,12 @@ export default function MetaPixel() {
             s.parentNode.insertBefore(t,s)}(window, document,'script',
             'https://connect.facebook.net/en_US/fbevents.js');
             ${initScripts}
-            fbq('track', 'PageView');
           `,
         }}
       />
+      <Suspense fallback={null}>
+        <MetaPixelPageViewTracker />
+      </Suspense>
       <noscript>
         {pixelIds.map((id) => (
           <img

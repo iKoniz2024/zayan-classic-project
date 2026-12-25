@@ -1,5 +1,12 @@
 const crypto = require("crypto");
 const { getDB } = require("../config/db");
+const { withCache } = require("../utils/cache");
+
+const parsedTimeout = parseInt(process.env.META_API_TIMEOUT_MS, 10);
+const META_API_TIMEOUT_MS = Number.isFinite(parsedTimeout) ? Math.min(Math.max(parsedTimeout, 1000), 30000) : 8000;
+const parsedRetries = parseInt(process.env.META_MAX_RETRIES, 10);
+const META_MAX_RETRIES = Number.isFinite(parsedRetries) ? Math.min(Math.max(parsedRetries, 0), 5) : 2;
+const ALLOWED_CLIENT_CAPI_EVENTS = new Set(["PageView", "ViewContent", "AddToCart", "InitiateCheckout"]);
 
 /**
  * SHA-256 hash helper required by Meta Conversions API
@@ -12,138 +19,213 @@ const hashData = (data) => {
 };
 
 /**
- * Clean and normalize phone numbers for Meta CAPI
+ * Clean and normalize phone numbers (including Bangladesh local 01XXXXXXXXX -> 8801XXXXXXXXX)
  */
+const normalizePhone = (phone) => {
+  if (!phone || typeof phone !== "string") return "";
+  let cleaned = phone.replace(/\D/g, "");
+  if (!cleaned) return "";
+  if (/^01\d{9}$/.test(cleaned)) {
+    cleaned = `88${cleaned}`;
+  } else if (/^1\d{9}$/.test(cleaned)) {
+    cleaned = `880${cleaned}`;
+  }
+  return cleaned;
+};
+
 const hashPhone = (phone) => {
-  if (!phone || typeof phone !== "string") return undefined;
-  const cleaned = phone.replace(/\D/g, ""); // strip non-digits
-  if (!cleaned) return undefined;
-  return crypto.createHash("sha256").update(cleaned).digest("hex");
+  const normalized = normalizePhone(phone);
+  if (!normalized) return undefined;
+  return crypto.createHash("sha256").update(normalized).digest("hex");
+};
+
+const hasTrackingConsent = (req) => {
+  if (!req) return true;
+  if (req.cookies?.tracking_consent === "denied") return false;
+  if (req.headers?.["x-tracking-consent"] === "denied") return false;
+  if (req.body?.consent === false) return false;
+  return true;
+};
+
+const getPixelConfigs = async () => {
+  const settings = await withCache("siteSettings", 300, async () => {
+    const db = getDB();
+    if (!db) return null;
+    return await db.collection("settings").findOne({});
+  });
+  if (!settings) return [];
+
+  const pixelConfigs = [];
+  if (Array.isArray(settings.metaPixels) && settings.metaPixels.length > 0) {
+    settings.metaPixels.forEach((item) => {
+      const pid = (item.pixelId || "").trim();
+      const token = (item.accessToken || "").trim();
+      const testCode = (item.testEventCode || "").trim();
+      if (pid && token) {
+        pixelConfigs.push({ pixelId: pid, accessToken: token, testEventCode: testCode });
+      }
+    });
+  }
+
+  if (pixelConfigs.length === 0 && settings.metaPixelId && settings.metaAccessToken) {
+    const topPids = settings.metaPixelId.split(",").map((id) => id.trim()).filter(Boolean);
+    const topToken = settings.metaAccessToken.trim();
+    const topTestCode = (settings.metaTestEventCode || "").trim();
+    topPids.forEach((pid) => {
+      pixelConfigs.push({ pixelId: pid, accessToken: topToken, testEventCode: topTestCode });
+    });
+  }
+
+  return pixelConfigs;
+};
+
+const dispatchToMetaWithRetry = async (metaUrl, payload, pixelId, eventName) => {
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= META_MAX_RETRIES; attempt++) {
+    try {
+      const res = await fetch(metaUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(META_API_TIMEOUT_MS),
+      });
+
+      const resData = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return { ok: true, eventsReceived: resData.events_received };
+      }
+
+      lastError = new Error(resData.error?.message || `HTTP ${res.status}`);
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        console.warn(`[Meta CAPI Warning] ${eventName} Pixel (${pixelId}) rejected (${res.status}):`, lastError.message);
+        return { ok: false, status: res.status, error: lastError.message };
+      }
+    } catch (err) {
+      lastError = err;
+    }
+
+    if (attempt < META_MAX_RETRIES) {
+      await new Promise((r) => setTimeout(r, 300 * Math.pow(3, attempt)));
+    }
+  }
+
+  console.error(`[Meta CAPI Error] ${eventName} Pixel (${pixelId}) failed after retries:`, lastError?.message);
+  return { ok: false, error: lastError?.message || "Unknown error" };
 };
 
 /**
- * Send server-side Purchase event to Meta Graph API
- * @param {Object} order - The created order object
- * @param {Object} req - The Express request object (for IP and User-Agent)
+ * Generic server-side Meta CAPI event sender (PageView, ViewContent, AddToCart, InitiateCheckout, Purchase)
  */
-const sendPurchaseEvent = async (order, req) => {
+const sendMetaEvent = async (eventName, { eventId, eventSourceUrl, customData = {}, userData = {} } = {}, req = {}) => {
   try {
-    const db = getDB();
-    if (!db) return;
-
-    const settingsCollection = db.collection("settings");
-    const settings = await settingsCollection.findOne({});
-    if (!settings) return;
-
-    // Collect all valid Pixel + AccessToken pairs
-    const pixelConfigs = [];
-
-    if (Array.isArray(settings.metaPixels) && settings.metaPixels.length > 0) {
-      settings.metaPixels.forEach((item) => {
-        const pid = (item.pixelId || "").trim();
-        const token = (item.accessToken || "").trim();
-        const testCode = (item.testEventCode || "").trim();
-        if (pid && token) {
-          pixelConfigs.push({ pixelId: pid, accessToken: token, testEventCode: testCode });
-        }
-      });
+    if (!hasTrackingConsent(req)) {
+      return { skipped: true, reason: "consent_denied" };
     }
 
-    // Fallback to top-level metaPixelId and metaAccessToken if present
-    if (pixelConfigs.length === 0 && settings.metaPixelId && settings.metaAccessToken) {
-      const topPids = settings.metaPixelId.split(",").map((id) => id.trim()).filter(Boolean);
-      const topToken = settings.metaAccessToken.trim();
-      const topTestCode = (settings.metaTestEventCode || "").trim();
-      topPids.forEach((pid) => {
-        pixelConfigs.push({ pixelId: pid, accessToken: topToken, testEventCode: topTestCode });
-      });
-    }
-
+    const pixelConfigs = await getPixelConfigs();
     if (pixelConfigs.length === 0) {
-      return; // No Meta Conversions API credentials configured
+      return { skipped: true, reason: "no_pixel_configs" };
     }
 
-    // Extract customer details
-    const email = order.shippingAddress?.email || req.user?.email || "";
-    const phone = order.shippingAddress?.phone || req.user?.phone || "";
-    const name = order.shippingAddress?.name || "";
-    const firstName = name.split(" ")[0] || "";
-    const lastName = name.split(" ").slice(1).join(" ") || "";
+    const email = userData.email || req.user?.email || "";
+    const phone = userData.phone || req.user?.phone || "";
+    const name = userData.fullName || userData.name || "";
+    const nameParts = name.trim().split(/\s+/).filter(Boolean);
+    const firstName = nameParts[0] || "";
+    const lastName = nameParts.slice(1).join(" ") || "";
 
-    const userIp = req.headers["x-forwarded-for"]?.split(",")[0] || req.socket?.remoteAddress || "";
-    const userAgent = req.headers["user-agent"] || "";
+    const userIp = req.ip || req.socket?.remoteAddress || "";
+    const userAgent = req.headers?.["user-agent"] || "";
+    const fbp = req.cookies?._fbp || userData.fbp || "";
+    const fbc = req.cookies?._fbc || userData.fbc || "";
 
     const hashedEmail = hashData(email);
     const hashedPhone = hashPhone(phone);
     const hashedFn = hashData(firstName);
     const hashedLn = hashData(lastName);
 
-    // Format custom items for Meta payload
-    const contents = (order.items || []).map((item) => ({
-      id: String(item.productId || ""),
-      quantity: Number(item.quantity || 1),
-      item_price: Number(item.price || 0),
-    }));
-
     const eventTime = Math.floor(Date.now() / 1000);
-    const eventId = `order_${order._id || Date.now()}`;
+    const resolvedEventId = eventId || `${String(eventName).toLowerCase()}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const sourceUrl = eventSourceUrl || req.headers?.referer || req.headers?.origin || "https://zayanclassic.com";
+    const allowTestCode = process.env.NODE_ENV !== "production" || process.env.META_ENABLE_TEST_EVENTS === "true";
 
-    // Send payload for each configured Pixel
-    for (const config of pixelConfigs) {
-      const payload = {
-        data: [
-          {
-            event_name: "Purchase",
-            event_time: eventTime,
-            event_id: eventId,
-            action_source: "website",
-            event_source_url: req.headers?.referer || req.headers?.origin || "https://zayanclassic.com",
-            user_data: {
-              ...(hashedEmail ? { em: [hashedEmail] } : {}),
-              ...(hashedPhone ? { ph: [hashedPhone] } : {}),
-              ...(hashedFn ? { fn: [hashedFn] } : {}),
-              ...(hashedLn ? { ln: [hashedLn] } : {}),
-              ...(userIp ? { client_ip_address: userIp } : {}),
-              ...(userAgent ? { client_user_agent: userAgent } : {}),
+    const results = await Promise.all(
+      pixelConfigs.map((config) => {
+        const payload = {
+          data: [
+            {
+              event_name: eventName,
+              event_time: eventTime,
+              event_id: resolvedEventId,
+              action_source: "website",
+              event_source_url: sourceUrl,
+              user_data: {
+                ...(hashedEmail ? { em: [hashedEmail] } : {}),
+                ...(hashedPhone ? { ph: [hashedPhone] } : {}),
+                ...(hashedFn ? { fn: [hashedFn] } : {}),
+                ...(hashedLn ? { ln: [hashedLn] } : {}),
+                ...(fbp ? { fbp } : {}),
+                ...(fbc ? { fbc } : {}),
+                ...(userIp ? { client_ip_address: userIp } : {}),
+                ...(userAgent ? { client_user_agent: userAgent } : {}),
+              },
+              ...(Object.keys(customData).length > 0 ? { custom_data: customData } : {}),
             },
-            custom_data: {
-              currency: "BDT",
-              value: Number(order.totalPrice || order.subtotal || 0),
-              content_type: "product",
-              contents: contents,
-              num_items: contents.reduce((acc, curr) => acc + curr.quantity, 0),
-            },
-          },
-        ],
-        ...(config.testEventCode ? { test_event_code: config.testEventCode } : {}),
-      };
+          ],
+          ...(allowTestCode && config.testEventCode ? { test_event_code: config.testEventCode } : {}),
+          access_token: config.accessToken,
+        };
 
-      const metaUrl = `https://graph.facebook.com/v19.0/${config.pixelId}/events?access_token=${encodeURIComponent(config.accessToken)}`;
-
-      // Fire request asynchronously with internal catch block
-      fetch(metaUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        const metaUrl = `https://graph.facebook.com/v19.0/${config.pixelId}/events`;
+        return dispatchToMetaWithRetry(metaUrl, payload, config.pixelId, eventName);
       })
-        .then(async (res) => {
-          const resData = await res.json().catch(() => ({}));
-          if (res.ok) {
-            console.log(`[Meta CAPI Success] Purchase event sent to Pixel (${config.pixelId}). Events received:`, resData.events_received);
-          } else {
-            console.warn(`[Meta CAPI Warning] Pixel (${config.pixelId}) response error:`, resData.error?.message || resData);
-          }
-        })
-        .catch((err) => {
-          console.error(`[Meta CAPI Network Error] Pixel (${config.pixelId}):`, err.message);
-        });
-    }
+    );
+
+    return { sent: true, eventId: resolvedEventId, results };
   } catch (error) {
-    // Fail silently to safeguard order processing flow
     console.error("[Meta CAPI Service Exception]:", error.message);
+    return { sent: false, error: error.message };
   }
 };
 
+/**
+ * Send server-side Purchase event to Meta Graph API
+ */
+const sendPurchaseEvent = async (order, req) => {
+  const contents = (order.items || []).map((item) => ({
+    id: String(item.productId || ""),
+    quantity: Number(item.quantity || 1),
+    item_price: Number(item.price || 0),
+  }));
+
+  return sendMetaEvent(
+    "Purchase",
+    {
+      eventId: `order_${order._id || Date.now()}`,
+      eventSourceUrl: req?.headers?.referer || req?.headers?.origin || "https://zayanclassic.com",
+      userData: {
+        email: order.shippingAddress?.email || order.guestEmail || "",
+        phone: order.shippingAddress?.phone || order.guestPhone || "",
+        fullName: order.shippingAddress?.fullName || order.shippingAddress?.name || "",
+      },
+      customData: {
+        currency: "BDT",
+        value: Number(order.totalPrice || order.subtotal || 0),
+        content_type: "product",
+        contents,
+        num_items: contents.reduce((acc, curr) => acc + curr.quantity, 0),
+      },
+    },
+    req
+  );
+};
+
 module.exports = {
+  ALLOWED_CLIENT_CAPI_EVENTS,
+  normalizePhone,
+  hashData,
+  hashPhone,
+  sendMetaEvent,
   sendPurchaseEvent,
 };

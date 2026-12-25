@@ -1,5 +1,7 @@
 "use client";
 
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
 import Link from 'next/link';
 
 import { usePathname } from 'next/navigation';
@@ -67,7 +69,7 @@ export default function Sidebar({ open, onClose }) {
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <img src={logo} alt={siteName} className="mb-6 h-16 w-auto dark:invert" />
+        {logo && <OptimizedImage width={180} height={64} loading="lazy" src={logo} alt={siteName} className="mb-6 h-16 w-auto object-contain dark:invert" />}
 
         <nav className="space-y-1">
           {menuItems.map((item) => {

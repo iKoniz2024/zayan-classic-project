@@ -1,6 +1,7 @@
 "use client";
 
 import Link from 'next/link';
+import OptimizedImage from "@/components/ui/OptimizedImage";
 
 import { Swiper, SwiperSlide } from "swiper/react";
 import { Autoplay, Pagination, Navigation } from "swiper/modules";
@@ -80,12 +81,13 @@ export default function Hero({ initialData }) {
             const imageSrc = banner.image || banner.images?.[0];
             const content = (
               <div className="relative aspect-16/7 w-full overflow-hidden bg-muted sm:aspect-21/9">
-                <img
+                <OptimizedImage
                   src={imageSrc}
                   alt={banner.title || `Banner ${index + 1}`}
-                  className="h-full w-full object-cover"
-                  loading={index === 0 ? "eager" : "lazy"}
-                  decoding="async"
+                  fill
+                  sizes="(max-width: 768px) 100vw, 1280px"
+                  priority={index === 0}
+                  className="object-cover"
                 />
               </div>
             );

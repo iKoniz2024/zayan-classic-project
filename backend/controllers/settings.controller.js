@@ -1,5 +1,20 @@
+const path = require("path");
 const { getDB } = require("../config/db");
 const { withCache, clearCache } = require("../utils/cache");
+const { processImage } = require("../utils/imageStorage");
+
+const sanitizePublicSettings = (settings) => {
+  if (!settings || typeof settings !== "object") return settings;
+  const { metaAccessToken, metaTestEventCode, ...rest } = settings;
+  if (Array.isArray(rest.metaPixels)) {
+    rest.metaPixels = rest.metaPixels.map((p) => {
+      if (!p || typeof p !== "object") return p;
+      const { accessToken, testEventCode, ...safePixel } = p;
+      return safePixel;
+    });
+  }
+  return rest;
+};
 
 const getSettings = async (req, res) => {
   try {
@@ -9,7 +24,8 @@ const getSettings = async (req, res) => {
       return await settingsCollection.findOne({});
     });
 
-    res.status(200).json(settings);
+    const isAdmin = req.user?.role === "admin";
+    res.status(200).json(isAdmin ? settings : sanitizePublicSettings(settings));
   } catch (error) {
     res.status(500).json({
       message: "Failed to fetch settings",
@@ -25,7 +41,7 @@ const updateSettings = async (req, res) => {
     const updateData = {};
 
     if (siteName !== undefined) updateData.siteName = siteName;
-    if (logo !== undefined) updateData.logo = logo;
+    if (logo !== undefined) updateData.logo = await processImage(logo, "settings");
     if (contactEmail !== undefined) updateData.contactEmail = contactEmail;
     if (contactPhone !== undefined) updateData.contactPhone = contactPhone;
     if (address !== undefined) updateData.address = address;
@@ -92,6 +108,12 @@ const getSettingsLogo = async (req, res) => {
       res.set("Content-Type", contentType);
       res.set("Cache-Control", "public, max-age=3600"); // Cache for 1 hour
       return res.send(imgBuffer);
+    } else if (logoStr.startsWith("/uploads/")) {
+      const filePath = path.join(__dirname, "..", logoStr.replace(/^\//, ""));
+      res.set("Cache-Control", "public, max-age=31536000, immutable");
+      return res.sendFile(filePath, (err) => {
+        if (err && !res.headersSent) res.status(404).send("Logo not found");
+      });
     } else {
       // If it's already a URL, redirect to it
       return res.redirect(logoStr);

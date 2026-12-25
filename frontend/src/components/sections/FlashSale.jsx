@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { Zap } from "lucide-react";
 import { getFlashSaleProducts } from "@/services/product.api";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -29,13 +29,7 @@ function FlashSaleSkeleton() {
   );
 }
 
-import { Helmet } from "react-helmet-async";
-import useSettings from "@/hooks/useSettings";
-import usePageTitle from "@/hooks/usePageTitle";
-
 export default function FlashSale({ initialData }) {
-  const { siteName } = useSettings();
-  usePageTitle("Flash Sale");
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -56,13 +50,10 @@ export default function FlashSale({ initialData }) {
 
   return (
     <section id="flash-sale" className="relative overflow-hidden bg-linear-to-b from-gray-100/80 via-background to-background py-16 sm:py-20 dark:from-gray-900/20">
-      <Helmet>
-        <title>{siteName ? `Flash Sale | ${siteName}` : "Flash Sale - Fashion House"}</title>
-      </Helmet>
       <div className="absolute inset-0 bg-[radial-gradient(ellipse_60%_40%_at_50%_0%,oklch(0.5_0_0/8%),transparent)]" />
 
       <div className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 16 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
@@ -85,7 +76,7 @@ export default function FlashSale({ initialData }) {
           </div>
 
           <CountdownTimer />
-        </motion.div>
+        </m.div>
 
         {showSkeleton ? (
           <FlashSaleSkeleton />

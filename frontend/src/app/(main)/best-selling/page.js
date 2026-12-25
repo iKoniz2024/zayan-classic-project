@@ -1,3 +1,4 @@
+import { unstable_noStore as noStore } from "next/cache";
 import BestSellingProducts from "@/components/sections/BestSellingProducts";
 import { getApiUrl } from "@/utils/getApiUrl";
 
@@ -10,9 +11,17 @@ export const revalidate = 60;
 async function fetchBestSelling() {
   try {
     const baseUrl = getApiUrl();
-    const res = await fetch(`${baseUrl}/products/best-sellers`, { next: { revalidate: 60 } });
-    return res.ok ? await res.json() : { products: [] };
+    const res = await fetch(`${baseUrl}/products/best-sellers`, {
+      next: { revalidate: 60 },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) {
+      noStore();
+      return { products: [] };
+    }
+    return await res.json();
   } catch (err) {
+    noStore();
     console.error("Failed to fetch best-selling products:", err.message);
     return { products: [] };
   }

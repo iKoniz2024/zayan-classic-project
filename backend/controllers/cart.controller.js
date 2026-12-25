@@ -187,10 +187,19 @@ const getCart = async (req, res) => {
 const updateCart = async (req, res) => {
     try {
         const { productId } = req.params;
-        const { quantity } = req.body;
+        const { quantity, size, color } = req.body;
+
+        if (!ObjectId.isValid(productId) || !ObjectId.isValid(req.user?.id)) {
+            return res.status(400).send({ message: "Invalid product or user id" });
+        }
 
         const db = getDB();
         const cartsCollection = db.collection("carts");
+        const itemMatch = {
+            productId: new ObjectId(productId),
+            ...(size !== undefined ? { size } : {}),
+            ...(color !== undefined ? { color } : {}),
+        };
 
         if (Number(quantity) <= 0) {
             const result = await cartsCollection.updateOne(
@@ -199,9 +208,7 @@ const updateCart = async (req, res) => {
                 },
                 {
                     $pull: {
-                        items: {
-                            productId: new ObjectId(productId)
-                        }
+                        items: itemMatch
                     },
                     $set: {
                         updatedAt: new Date()
@@ -220,11 +227,13 @@ const updateCart = async (req, res) => {
             });
         }
 
+        const elemFilter = {
+            userId: new ObjectId(req.user.id),
+            items: { $elemMatch: itemMatch }
+        };
+
         const result = await cartsCollection.updateOne(
-            {
-                userId: new ObjectId(req.user.id),
-                "items.productId": new ObjectId(productId)
-            },
+            elemFilter,
             {
                 $set: {
                     "items.$.quantity": Number(quantity),
@@ -255,20 +264,28 @@ const updateCart = async (req, res) => {
 const removeFromCart = async (req, res) => {
     try {
         const { productId } = req.params;
+        const { size, color } = req.query || {};
+
+        if (!ObjectId.isValid(productId) || !ObjectId.isValid(req.user?.id)) {
+            return res.status(400).send({ message: "Invalid product or user id" });
+        }
 
         const db = getDB();
         const cartsCollection = db.collection("carts");
+        const itemMatch = {
+            productId: new ObjectId(productId),
+            ...(size !== undefined ? { size } : {}),
+            ...(color !== undefined ? { color } : {}),
+        };
 
         const result = await cartsCollection.updateOne(
             {
                 userId: new ObjectId(req.user.id),
-                "items.productId": new ObjectId(productId)
+                items: { $elemMatch: itemMatch }
             },
             {
                 $pull: {
-                    items: {
-                        productId: new ObjectId(productId)
-                    }
+                    items: itemMatch
                 },
                 $set: {
                     updatedAt: new Date()

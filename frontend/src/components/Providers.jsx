@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, Suspense } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { LazyMotion, domAnimation } from "framer-motion";
 import AuthProvider from "@/context/AuthProvider";
 import { CartProvider } from "@/context/CartContext";
 import { ThemeProvider } from "@/context/ThemeProvider";
@@ -11,7 +12,6 @@ import useSettings from "@/hooks/useSettings";
 import MetaPixel from "@/components/MetaPixel";
 import GoogleTagManager from "@/components/GoogleTagManager";
 
-import { Suspense } from "react";
 import NavigationProgressBar from "@/components/NavigationProgressBar";
 
 function DynamicFaviconUpdater() {
@@ -19,20 +19,27 @@ function DynamicFaviconUpdater() {
   return null;
 }
 
-export default function Providers({ children }) {
-  const [queryClient] = useState(() => new QueryClient({
-    defaultOptions: {
-      queries: {
-        staleTime: 5 * 60 * 1000,
-        gcTime: 10 * 60 * 1000,
-        refetchOnMount: false,
-        refetchOnWindowFocus: false,
+export default function Providers({ children, initialSettings }) {
+  const [queryClient] = useState(() => {
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: {
+          staleTime: 5 * 60 * 1000,
+          gcTime: 10 * 60 * 1000,
+          refetchOnMount: false,
+          refetchOnWindowFocus: false,
+        },
       },
-    },
-  }));
+    });
+    if (initialSettings) {
+      qc.setQueryData(["settings"], initialSettings);
+    }
+    return qc;
+  });
 
   return (
     <HelmetProvider>
+      <LazyMotion features={domAnimation}>
       <AuthProvider>
         <ThemeProvider>
           <CartProvider>
@@ -75,6 +82,7 @@ export default function Providers({ children }) {
           </CartProvider>
         </ThemeProvider>
       </AuthProvider>
+      </LazyMotion>
     </HelmetProvider>
   );
 }

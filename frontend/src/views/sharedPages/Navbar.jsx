@@ -12,6 +12,7 @@ import { getCategories } from "@/services/category.api";
 import useSettings from "@/hooks/useSettings";
 import { getLocalCartCount } from "@/utils/localCart";
 import { useAuth } from "@/hooks/useAuth";
+import OptimizedImage from "@/components/ui/OptimizedImage";
 
 function ShopNavLinkInner({ pathname }) {
     const searchParams = useSearchParams();
@@ -37,7 +38,7 @@ function ShopNavLink({ pathname }) {
     );
 }
 
-const Navbar = () => {
+const Navbar = ({ initialCategories }) => {
     const { cartCount, refetchCartCount } = useCart();
     const { theme, toggleTheme } = useTheme();
     const { siteName, logo, contactPhone } = useSettings();
@@ -63,6 +64,7 @@ const Navbar = () => {
     const { data: categories } = useQuery({
         queryKey: ["categories"],
         queryFn: getCategories,
+        initialData: Array.isArray(initialCategories) && initialCategories.length > 0 ? initialCategories : undefined,
     });
 
     useEffect(() => {
@@ -76,7 +78,7 @@ const Navbar = () => {
             <div>
                 <div className="mx-auto flex h-14 sm:h-20 max-w-7xl items-center justify-between px-3 sm:px-4">
                     <Link href="/" className="flex items-center shrink-0">
-                        {mounted && logo && <img src={logo} alt={siteName} className="h-7 sm:h-14 w-auto dark:invert" />}
+                        {mounted && logo && <OptimizedImage src={logo} alt={siteName} width={160} height={56} priority className="h-7 sm:h-14 w-auto object-contain dark:invert" />}
                     </Link>
 
                     <div className="hidden flex-1 max-w-xl mx-6 lg:block">
@@ -322,7 +324,7 @@ const Navbar = () => {
                     <div className="absolute inset-y-0 left-0 w-80 max-w-[85vw] bg-background shadow-2xl overflow-y-auto pb-24 animate-in slide-in-from-left duration-200">
                         <div className="flex items-center justify-between border-b border-border px-5 py-4">
                             <Link href="/" onClick={() => setMobileOpen(false)}>
-                                {mounted && logo && <img src={logo} alt={siteName} className="h-14 w-auto dark:invert" />}
+                                {mounted && logo && <OptimizedImage src={logo} alt={siteName} width={160} height={56} loading="lazy" className="h-14 w-auto object-contain dark:invert" />}
                             </Link>
                             <button
                                 onClick={() => setMobileOpen(false)}

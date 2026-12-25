@@ -3,9 +3,8 @@ const cors = require("cors");
 const dotenv = require("dotenv");
 const cookieParser = require("cookie-parser");
 const path = require("path");
-const events = require("events");
-
-events.defaultMaxListeners = 30;
+const { compressResponse } = require("./middlewares/compress");
+const { cacheControlMiddleware } = require("./middlewares/cacheControl");
 
 dotenv.config({ path: path.join(__dirname, ".env") });
 
@@ -19,9 +18,13 @@ const cartRoutes = require("./routes/cart.route");
 const orderRoutes = require("./routes/orders.route");
 const settingsRoutes = require("./routes/settings.route");
 const bannerRoutes = require("./routes/banner.route");
+const trackingRoutes = require("./routes/tracking.route");
 
 const app = express();
 const port = process.env.PORT || 5000;
+
+// Trust only local loopback reverse proxy (Nginx on 127.0.0.1) so clients cannot spoof X-Forwarded-For
+app.set("trust proxy", "loopback");
 
 const clientUrl = process.env.CLIENT_URL
     ? process.env.CLIENT_URL.replace(/\/$/, "")
@@ -56,7 +59,12 @@ app.use(
 );
 app.use(express.json({ limit: "10mb" }));
 app.use(cookieParser());
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads", express.static(path.join(__dirname, "uploads"), {
+    maxAge: "365d",
+    immutable: true,
+}));
+app.use(compressResponse);
+app.use(cacheControlMiddleware);
 
 if (process.env.VERCEL) {
     app.use(async (req, res, next) => {
@@ -77,6 +85,7 @@ app.use("/api/cart", cartRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/banners", bannerRoutes);
+app.use("/api/tracking", trackingRoutes);
 
 app.get("/", (req, res) => {
     res.send("Zayan Classic Server is Running...");

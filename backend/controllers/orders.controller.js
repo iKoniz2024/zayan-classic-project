@@ -1,7 +1,148 @@
 const { ObjectId } = require("mongodb");
-const { getDB } = require("../config/db");
-const { sendMail } = require("../config/mail");
-const { withCache, clearCache } = require("../utils/cache");
+const { getDB, getClient } = require("../config/db");
+const { sendMail, enqueueMail } = require("../config/mail");
+const { withCache, clearCache, clearCacheKeys, clearCacheByPrefix } = require("../utils/cache");
+
+class StockValidationError extends Error {
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+    }
+}
+
+const unwrapFindOneAndUpdate = (res) => (res && res.value !== undefined ? res.value : res);
+
+const aggregateQuantitiesByProductId = (items = []) => {
+    const qtyMap = new Map();
+    for (const item of items) {
+        if (!item || !item.productId) continue;
+        const pid = String(item.productId);
+        const qty = Number(item.quantity || 0);
+        if (qty > 0) {
+            qtyMap.set(pid, (qtyMap.get(pid) || 0) + qty);
+        }
+    }
+    return qtyMap;
+};
+
+const restoreOrderStockInSession = async (db, order, session) => {
+    if (!order || order.stockDeducted !== true || order.stockRestored === true) {
+        return false;
+    }
+    const qtyMap = aggregateQuantitiesByProductId(order.items);
+    if (qtyMap.size === 0) return false;
+
+    const productsCollection = db.collection("products");
+    const bulkOps = [];
+    for (const [pid, qty] of qtyMap.entries()) {
+        if (!ObjectId.isValid(pid)) continue;
+        bulkOps.push({
+            updateOne: {
+                filter: { _id: new ObjectId(pid) },
+                update: {
+                    $inc: { stock: qty },
+                    $set: { availabilityStatus: "In Stock" },
+                },
+            },
+        });
+    }
+    if (bulkOps.length === 0) return false;
+    await productsCollection.bulkWrite(bulkOps, { session, ordered: false });
+    return true;
+};
+
+const executeTransactionalOrder = async ({ db, client, order, cartItems, clearCartUserId = null, idempotencyKey = null }) => {
+    const productsCollection = db.collection("products");
+    const ordersCollection = db.collection("orders");
+    const cartsCollection = db.collection("carts");
+
+    const qtyMap = aggregateQuantitiesByProductId(cartItems);
+    let duplicateOrder = null;
+
+    const session = client.startSession();
+    try {
+        await session.withTransaction(async () => {
+            if (idempotencyKey) {
+                const existing = await ordersCollection.findOne({ idempotencyKey }, { session });
+                if (existing) {
+                    duplicateOrder = existing;
+                    return;
+                }
+            }
+
+            for (const [pid, totalQty] of qtyMap.entries()) {
+                const prodIdObj = new ObjectId(pid);
+                const updRes = await productsCollection.findOneAndUpdate(
+                    {
+                        _id: prodIdObj,
+                        stock: { $gte: totalQty },
+                        availabilityStatus: { $ne: "Out of Stock" },
+                    },
+                    [
+                        {
+                            $set: {
+                                stock: { $subtract: ["$stock", totalQty] },
+                                availabilityStatus: {
+                                    $cond: [
+                                        { $lte: [{ $subtract: ["$stock", totalQty] }, 0] },
+                                        "Out of Stock",
+                                        "In Stock",
+                                    ],
+                                },
+                            },
+                        },
+                    ],
+                    { session, returnDocument: "after" }
+                );
+
+                const updatedProduct = unwrapFindOneAndUpdate(updRes);
+                if (!updatedProduct) {
+                    const currentProd = await productsCollection.findOne(
+                        { _id: prodIdObj },
+                        { session, projection: { title: 1, stock: 1, availabilityStatus: 1 } }
+                    );
+                    if (!currentProd) {
+                        throw new StockValidationError(404, "Product not found");
+                    }
+                    if (currentProd.stock === 0 || currentProd.availabilityStatus === "Out of Stock") {
+                        throw new StockValidationError(400, `${currentProd.title} is out of stock`);
+                    }
+                    throw new StockValidationError(400, `Only ${currentProd.stock} ${currentProd.title} available in stock`);
+                }
+            }
+
+            const orderToInsert = {
+                ...order,
+                stockDeducted: true,
+                stockRestored: false,
+                ...(idempotencyKey ? { idempotencyKey } : {}),
+            };
+            await ordersCollection.insertOne(orderToInsert, { session });
+
+            if (clearCartUserId) {
+                await cartsCollection.deleteOne({ userId: new ObjectId(clearCartUserId) }, { session });
+            }
+        });
+    } finally {
+        await session.endSession();
+    }
+
+    return duplicateOrder;
+};
+
+const ALLOWED_ORDER_STATUS_FILTERS = new Set(["", "all", "pending", "processing", "shipped", "delivered", "cancelled"]);
+
+const invalidateOrderCaches = () => {
+    clearCacheByPrefix("orders_");
+    clearCacheKeys([
+        "productsCatalog",
+        "newArrivals",
+        "bestSellingProducts",
+        "flashSaleProducts",
+        "dashboardStats",
+        "bestSellingIdsSet"
+    ]);
+};
 const { buildIdQuery } = require("../utils/buildIdQuery");
 const { sendPurchaseEvent } = require("../services/metaCapi.service");
 
@@ -87,14 +228,17 @@ const createOrder = async (req, res) => {
         }
 
         const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
-        const totalPrice = cart.reduce((sum, item) => sum + item.subtotal, 0);
+        const totalPrice = Number(cart.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2));
 
         const SHIPPING_INSIDE_DHAKA = 60;
         const SHIPPING_OUTSIDE_DHAKA = 120;
         const shippingCost = deliveryArea === "inside_dhaka" ? SHIPPING_INSIDE_DHAKA : SHIPPING_OUTSIDE_DHAKA;
-        const grandTotal = totalPrice + shippingCost;
+        const grandTotal = Number((totalPrice + shippingCost).toFixed(2));
 
+        const orderIdObj = new ObjectId();
         const order = {
+            _id: orderIdObj,
+            shortId: orderIdObj.toString().slice(-8).toUpperCase(),
             userId: new ObjectId(req.user.id),
             items: cart,
             totalItems,
@@ -110,27 +254,24 @@ const createOrder = async (req, res) => {
             updatedAt: new Date(),
         };
 
-        const result = await ordersCollection.insertOne(order);
-        order._id = result.insertedId;
+        const idempotencyKey = (req.headers?.["idempotency-key"] || req.body?.idempotencyKey || "").trim() || null;
+        const client = getClient();
+        const duplicateOrder = await executeTransactionalOrder({
+            db,
+            client,
+            order,
+            cartItems: cart,
+            clearCartUserId: req.user.id,
+            idempotencyKey,
+        });
 
-        // Clear user cart in background
-        cartsCollection.deleteOne({ userId: new ObjectId(req.user.id) }).catch(() => {});
-
-        // Deduct stock in parallel bulk operation
-        const bulkOps = cart.map(item => ({
-            updateOne: {
-                filter: { _id: new ObjectId(item.productId) },
-                update: { $inc: { stock: -item.quantity } }
-            }
-        }));
-
-        if (bulkOps.length > 0) {
-            productsCollection.bulkWrite(bulkOps, { ordered: false }).then(async () => {
-                await productsCollection.updateMany(
-                    { _id: { $in: productObjectIds }, stock: { $lte: 0 } },
-                    { $set: { availabilityStatus: "Out of Stock", stock: 0 } }
-                );
-            }).catch(err => console.error("Bulk stock update error:", err));
+        if (duplicateOrder) {
+            return res.status(200).send({
+                message: "Order already placed",
+                insertedId: duplicateOrder._id,
+                orderId: duplicateOrder._id,
+                duplicate: true,
+            });
         }
 
         // Targeted cache invalidation
@@ -138,7 +279,7 @@ const createOrder = async (req, res) => {
         clearCache("newArrivals");
         clearCache("bestSellingProducts");
         clearCache("flashSaleProducts");
-        clearCache("orders_null_null_");
+        clearCacheByPrefix("orders_");
         clearCache("dashboardStats");
         clearCache("bestSellingIdsSet");
 
@@ -148,11 +289,14 @@ const createOrder = async (req, res) => {
 
         res.status(201).send({
             message: "Order placed successfully",
-            insertedId: result.insertedId,
-            orderId: result.insertedId,
+            insertedId: order._id,
+            orderId: order._id,
         });
 
     } catch (error) {
+        if (error instanceof StockValidationError) {
+            return res.status(error.status).send({ message: error.message });
+        }
         console.error("createOrder error:", error);
         res.status(500).send({
             message: "Internal Server Error",
@@ -235,14 +379,17 @@ const createGuestOrder = async (req, res) => {
         }
 
         const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
-        const totalPrice = cart.reduce((sum, item) => sum + item.subtotal, 0);
+        const totalPrice = Number(cart.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2));
 
         const SHIPPING_INSIDE_DHAKA = 60;
         const SHIPPING_OUTSIDE_DHAKA = 120;
         const shippingCost = deliveryArea === "inside_dhaka" ? SHIPPING_INSIDE_DHAKA : SHIPPING_OUTSIDE_DHAKA;
-        const grandTotal = totalPrice + shippingCost;
+        const grandTotal = Number((totalPrice + shippingCost).toFixed(2));
 
+        const guestOrderIdObj = new ObjectId();
         const order = {
+            _id: guestOrderIdObj,
+            shortId: guestOrderIdObj.toString().slice(-8).toUpperCase(),
             userId: null,
             guestPhone: shippingAddress.phone,
             guestEmail: shippingAddress.email || "",
@@ -260,24 +407,24 @@ const createGuestOrder = async (req, res) => {
             updatedAt: new Date(),
         };
 
-        const result = await ordersCollection.insertOne(order);
-        order._id = result.insertedId;
+        const idempotencyKey = (req.headers?.["idempotency-key"] || req.body?.idempotencyKey || "").trim() || null;
+        const client = getClient();
+        const duplicateOrder = await executeTransactionalOrder({
+            db,
+            client,
+            order,
+            cartItems: cart,
+            clearCartUserId: null,
+            idempotencyKey,
+        });
 
-        // Deduct stock in parallel bulk operation
-        const bulkOps = cart.map(item => ({
-            updateOne: {
-                filter: { _id: new ObjectId(item.productId) },
-                update: { $inc: { stock: -item.quantity } }
-            }
-        }));
-
-        if (bulkOps.length > 0) {
-            productsCollection.bulkWrite(bulkOps, { ordered: false }).then(async () => {
-                await productsCollection.updateMany(
-                    { _id: { $in: productObjectIds }, stock: { $lte: 0 } },
-                    { $set: { availabilityStatus: "Out of Stock", stock: 0 } }
-                );
-            }).catch(err => console.error("Bulk stock update error:", err));
+        if (duplicateOrder) {
+            return res.status(200).send({
+                message: "Order already placed",
+                insertedId: duplicateOrder._id,
+                orderId: duplicateOrder._id,
+                duplicate: true,
+            });
         }
 
         // Targeted cache invalidation
@@ -285,7 +432,7 @@ const createGuestOrder = async (req, res) => {
         clearCache("newArrivals");
         clearCache("bestSellingProducts");
         clearCache("flashSaleProducts");
-        clearCache("orders_null_null_");
+        clearCacheByPrefix("orders_");
         clearCache("dashboardStats");
         clearCache("bestSellingIdsSet");
 
@@ -297,11 +444,14 @@ const createGuestOrder = async (req, res) => {
 
         res.status(201).send({
             message: "Order placed successfully",
-            insertedId: result.insertedId,
-            orderId: result.insertedId,
+            insertedId: order._id,
+            orderId: order._id,
         });
 
     } catch (error) {
+        if (error instanceof StockValidationError) {
+            return res.status(error.status).send({ message: error.message });
+        }
         console.error("createGuestOrder error:", error);
         res.status(500).send({
             message: "Internal Server Error",
@@ -309,13 +459,34 @@ const createGuestOrder = async (req, res) => {
     }
 };
 
+const normalizePhoneDigits = (phone) => {
+    if (typeof phone !== "string") return "";
+    let cleaned = phone.replace(/\D/g, "");
+    if (!cleaned) return "";
+    if (/^01\d{9}$/.test(cleaned)) {
+        cleaned = `88${cleaned}`;
+    } else if (/^1\d{9}$/.test(cleaned)) {
+        cleaned = `880${cleaned}`;
+    }
+    return cleaned;
+};
+
 const trackOrder = async (req, res) => {
     try {
-        const { orderId, phone } = req.body;
+        const rawOrderId = req.body?.orderId;
+        const rawPhone = req.body?.phone;
 
-        if (!orderId && !phone) {
+        if (typeof rawOrderId !== "string" || typeof rawPhone !== "string" || !rawOrderId.trim() || !rawPhone.trim()) {
             return res.status(400).send({
-                message: "Order ID or Phone Number is required",
+                message: "Order ID and Phone Number are required",
+            });
+        }
+
+        const orderId = rawOrderId.trim();
+        const normalizedInputPhone = normalizePhoneDigits(rawPhone);
+        if (!normalizedInputPhone) {
+            return res.status(400).send({
+                message: "Valid Phone Number is required",
             });
         }
 
@@ -323,65 +494,52 @@ const trackOrder = async (req, res) => {
         const ordersCollection = db.collection("orders");
 
         let order = null;
+        const trackProjection = {
+            _id: 1,
+            shortId: 1,
+            orderStatus: 1,
+            paymentMethod: 1,
+            paymentStatus: 1,
+            totalPrice: 1,
+            subtotal: 1,
+            shippingCost: 1,
+            totalItems: 1,
+            deliveryArea: 1,
+            shippingAddress: 1,
+            guestPhone: 1,
+            items: 1,
+            createdAt: 1,
+            updatedAt: 1
+        };
 
-        if (orderId) {
-            // Try full ObjectId first
-            try {
-                order = await ordersCollection.findOne({
-                    _id: new ObjectId(orderId),
-                });
-            } catch {
-                // Not a valid ObjectId, try short ID match
-            }
+        if (ObjectId.isValid(orderId)) {
+            order = await ordersCollection.findOne({ _id: new ObjectId(orderId) }, { projection: trackProjection });
+        }
 
-            // If not found, try matching by short ID (last 8 chars) directly in MongoDB
-            if (!order && orderId && orderId.trim().length > 0) {
-                const cleanShortId = orderId.trim().toUpperCase();
-                try {
+        if (!order) {
+            const cleanShortId = orderId.toUpperCase();
+            if (/^[A-F0-9]{4,24}$/.test(cleanShortId)) {
+                order = await ordersCollection.findOne({ shortId: cleanShortId }, { projection: trackProjection });
+                if (!order) {
                     order = await ordersCollection.findOne({
+                        shortId: { $exists: false },
                         $expr: {
                             $regexMatch: {
                                 input: { $toString: "$_id" },
                                 regex: new RegExp(cleanShortId + "$", "i")
                             }
                         }
-                    });
-                } catch {
-                    // Fallback search
+                    }, { projection: trackProjection });
                 }
             }
+        }
 
-            if (!order) {
-                return res.send({
-                    notFound: true,
-                    message: "Order not found",
-                });
-            }
-
-            if (order.guestPhone && phone && order.guestPhone !== phone) {
-                return res.status(403).send({
-                    message: "Phone number does not match",
-                });
-            }
-        } else if (phone) {
-            const orders = await ordersCollection
-                .find({
-                    $or: [
-                        { guestPhone: phone },
-                        { "shippingAddress.phone": phone },
-                    ],
-                })
-                .sort({ createdAt: -1 })
-                .toArray();
-
-            if (!orders.length) {
-                return res.send({
-                    notFound: true,
-                    message: "Order not found",
-                });
-            }
-
-            order = orders[0];
+        const orderPhone = normalizePhoneDigits(order?.guestPhone || order?.shippingAddress?.phone || "");
+        if (!order || !orderPhone || orderPhone !== normalizedInputPhone) {
+            return res.send({
+                notFound: true,
+                message: "Order not found",
+            });
         }
 
         res.send(order);
@@ -400,46 +558,55 @@ const getMyOrders = async (req, res) => {
         const db = getDB();
 
         const ordersCollection = db.collection("orders");
+        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+        const skip = (page - 1) * limit;
+        const userQuery = { userId: new ObjectId(req.user.id) };
 
-        const orders = await ordersCollection
-            .find({
-                userId: new ObjectId(req.user.id)
-            })
-            .project({
-                orderStatus: 1,
-                paymentMethod: 1,
-                paymentStatus: 1,
-                totalPrice: 1,
-                totalItems: 1,
-                deliveryArea: 1,
-                shippingAddress: {
-                    fullName: 1,
-                    phone: 1,
-                    address: 1
-                },
-                createdAt: 1,
-                updatedAt: 1,
-                items: {
-                    $map: {
-                        input: { $ifNull: ["$items", []] },
-                        as: "item",
-                        in: {
-                            title: "$$item.title",
-                            thumbnail: "$$item.thumbnail",
-                            quantity: "$$item.quantity",
-                            price: "$$item.price",
-                            subtotal: "$$item.subtotal"
+        const [totalOrders, orders] = await Promise.all([
+            ordersCollection.countDocuments(userQuery),
+            ordersCollection
+                .find(userQuery)
+                .project({
+                    orderStatus: 1,
+                    paymentMethod: 1,
+                    paymentStatus: 1,
+                    totalPrice: 1,
+                    totalItems: 1,
+                    deliveryArea: 1,
+                    shippingAddress: {
+                        fullName: 1,
+                        phone: 1,
+                        address: 1
+                    },
+                    createdAt: 1,
+                    updatedAt: 1,
+                    items: {
+                        $map: {
+                            input: { $ifNull: ["$items", []] },
+                            as: "item",
+                            in: {
+                                title: "$$item.title",
+                                thumbnail: "$$item.thumbnail",
+                                quantity: "$$item.quantity",
+                                price: "$$item.price",
+                                subtotal: "$$item.subtotal"
+                            }
                         }
                     }
-                }
-            })
-            .sort({
-                createdAt: -1
-            })
-            .toArray();
+                })
+                .sort({
+                    createdAt: -1
+                })
+                .skip(skip)
+                .limit(limit)
+                .toArray()
+        ]);
 
         res.send({
-            totalOrders: orders.length,
+            totalOrders,
+            currentPage: page,
+            totalPages: Math.ceil(totalOrders / limit) || 1,
             orders
         });
 
@@ -457,8 +624,8 @@ const getAllOrders = async (req, res) => {
         const db = getDB();
         const ordersCollection = db.collection("orders");
 
-        const page = req.query.page ? parseInt(req.query.page) : null;
-        const limit = req.query.limit ? parseInt(req.query.limit) : null;
+        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
         const status = req.query.status || "";
 
         const query = {};
@@ -466,8 +633,13 @@ const getAllOrders = async (req, res) => {
             query.orderStatus = status;
         }
 
-        const cacheKey = `orders_${page}_${limit}_${status}`;
-        const result = await withCache(cacheKey, 15, async () => {
+        // Compute order list
+        const isCacheable =
+            ALLOWED_ORDER_STATUS_FILTERS.has(status) &&
+            (!page || (page >= 1 && page <= 20)) &&
+            (!limit || (limit >= 1 && limit <= 100));
+        const cacheKey = `orders_${page || "all"}_${limit || "all"}_${status || "all"}`;
+        const result = await (isCacheable ? (fn) => withCache(cacheKey, 15, fn) : (fn) => fn())(async () => {
             const listProjection = {
                 orderStatus: 1,
                 paymentMethod: 1,
@@ -499,22 +671,33 @@ const getAllOrders = async (req, res) => {
 
             if (page && limit) {
                 const skip = (page - 1) * limit;
-                const totalOrders = await ordersCollection.countDocuments(query);
-
-                const orders = await ordersCollection
-                    .find(query)
-                    .project(listProjection)
-                    .sort({
-                        createdAt: -1
-                    })
-                    .skip(skip)
-                    .limit(limit)
-                    .toArray();
+                const [totalOrders, orders, statusAgg] = await Promise.all([
+                    ordersCollection.countDocuments(query),
+                    ordersCollection
+                        .find(query)
+                        .project(listProjection)
+                        .sort({ createdAt: -1 })
+                        .skip(skip)
+                        .limit(limit)
+                        .toArray(),
+                    ordersCollection
+                        .aggregate([{ $group: { _id: "$orderStatus", count: { $sum: 1 } } }])
+                        .toArray()
+                ]);
+                const statusCounts = {};
+                let allOrdersCount = 0;
+                for (const row of statusAgg) {
+                    const key = row._id || "pending";
+                    statusCounts[key] = (statusCounts[key] || 0) + row.count;
+                    allOrdersCount += row.count;
+                }
 
                 return {
                     totalOrders,
                     currentPage: page,
-                    totalPages: Math.ceil(totalOrders / limit),
+                    totalPages: Math.ceil(totalOrders / limit) || 1,
+                    allOrdersCount,
+                    statusCounts,
                     orders
                 };
             } else {
@@ -613,79 +796,70 @@ const updateOrderStatus = async (req, res) => {
         }
 
         const db = getDB();
-
+        const client = getClient();
         const ordersCollection = db.collection("orders");
-        const productsCollection = db.collection("products");
 
-        const order = await ordersCollection.findOne({
-            _id: new ObjectId(id),
-        });
-
-        if (!order) {
-            return res.status(404).send({
-                message: "Order not found",
-            });
-        }
-
-        if (
-            orderStatus === "delivered" &&
-            order.orderStatus !== "delivered"
-        ) {
-            for (const item of order.items) {
-                const product = await productsCollection.findOne({
-                    _id: item.productId,
-                });
-
-                if (!product) {
-                    return res.status(404).send({
-                        message: `${item.title} not found`,
-                    });
-                }
-
-                if (product.stock < item.quantity) {
-                    return res.status(400).send({
-                        message: `${item.title} is out of stock`,
-                    });
-                }
-
-                const newStock = product.stock - item.quantity;
-
-                await productsCollection.updateOne(
-                    {
-                        _id: item.productId,
-                    },
-                    {
-                        $set: {
-                            stock: newStock,
-                            availabilityStatus:
-                                newStock > 0
-                                    ? "In Stock"
-                                    : "Out of Stock",
-                        },
+        if (orderStatus === "cancelled") {
+            const session = client.startSession();
+            try {
+                await session.withTransaction(async () => {
+                    const claimRes = await ordersCollection.findOneAndUpdate(
+                        { _id: new ObjectId(id), orderStatus: { $nin: ["cancelled", "delivered"] } },
+                        { $set: { orderStatus: "cancelled", updatedAt: new Date() } },
+                        { session, returnDocument: "before" }
+                    );
+                    const claimedOrder = unwrapFindOneAndUpdate(claimRes);
+                    if (!claimedOrder) {
+                        const exists = await ordersCollection.findOne({ _id: new ObjectId(id) }, { session, projection: { orderStatus: 1 } });
+                        if (!exists) {
+                            throw new StockValidationError(404, "Order not found");
+                        }
+                        if (exists.orderStatus === "delivered") {
+                            throw new StockValidationError(400, "Delivered orders cannot be cancelled");
+                        }
+                        throw new StockValidationError(400, "Order is already cancelled");
                     }
-                );
+
+                    const restored = await restoreOrderStockInSession(db, claimedOrder, session);
+                    if (restored) {
+                        await ordersCollection.updateOne(
+                            { _id: new ObjectId(id) },
+                            { $set: { stockRestored: true } },
+                            { session }
+                        );
+                    }
+                });
+            } finally {
+                await session.endSession();
+            }
+        } else {
+            // Delivery does NOT deduct stock again (already deducted atomically at order creation).
+            // Prevent transitioning out of cancelled status so restored stock cannot be bypassed.
+            const updRes = await ordersCollection.findOneAndUpdate(
+                { _id: new ObjectId(id), orderStatus: { $ne: "cancelled" } },
+                { $set: { orderStatus, updatedAt: new Date() } },
+                { returnDocument: "after" }
+            );
+            const updatedOrder = unwrapFindOneAndUpdate(updRes);
+            if (!updatedOrder) {
+                const exists = await ordersCollection.findOne({ _id: new ObjectId(id) }, { projection: { orderStatus: 1 } });
+                if (!exists) {
+                    return res.status(404).send({ message: "Order not found" });
+                }
+                return res.status(400).send({ message: "Cancelled orders cannot change status" });
             }
         }
 
-        await ordersCollection.updateOne(
-            {
-                _id: new ObjectId(id),
-            },
-            {
-                $set: {
-                    orderStatus,
-                    updatedAt: new Date(),
-                },
-            }
-        );
-
-        clearCache();
+        invalidateOrderCaches();
 
         res.send({
             message: "Order status updated successfully",
         });
 
     } catch (error) {
+        if (error instanceof StockValidationError) {
+            return res.status(error.status).send({ message: error.message });
+        }
         console.log(error);
 
         res.status(500).send({
@@ -705,6 +879,7 @@ const cancelOrder = async (req, res) => {
         }
 
         const db = getDB();
+        const client = getClient();
         const ordersCollection = db.collection("orders");
 
         const order = await ordersCollection.findOne({
@@ -732,25 +907,42 @@ const cancelOrder = async (req, res) => {
             });
         }
 
-        await ordersCollection.updateOne(
-            {
-                _id: new ObjectId(id)
-            },
-            {
-                $set: {
-                    orderStatus: "cancelled",
-                    updatedAt: new Date()
+        const session = client.startSession();
+        try {
+            await session.withTransaction(async () => {
+                const claimRes = await ordersCollection.findOneAndUpdate(
+                    { _id: new ObjectId(id), orderStatus: "pending" },
+                    { $set: { orderStatus: "cancelled", updatedAt: new Date() } },
+                    { session, returnDocument: "before" }
+                );
+                const claimedOrder = unwrapFindOneAndUpdate(claimRes);
+                if (!claimedOrder) {
+                    throw new StockValidationError(400, "Only pending orders can be cancelled");
                 }
-            }
-        );
 
-        clearCache();
+                const restored = await restoreOrderStockInSession(db, claimedOrder, session);
+                if (restored) {
+                    await ordersCollection.updateOne(
+                        { _id: new ObjectId(id) },
+                        { $set: { stockRestored: true } },
+                        { session }
+                    );
+                }
+            });
+        } finally {
+            await session.endSession();
+        }
+
+        invalidateOrderCaches();
 
         res.send({
             message: "Order cancelled successfully"
         });
 
     } catch (error) {
+        if (error instanceof StockValidationError) {
+            return res.status(error.status).send({ message: error.message });
+        }
         console.log(error);
 
         res.status(500).send({
@@ -928,11 +1120,13 @@ const sendInvoiceEmail = async (order, targetEmail = null) => {
     </body>
     </html>`;
 
-    return await sendMail({
+    const enqueued = await enqueueMail({
         to: email,
         subject: `Invoice - Order #${orderShortId} | Zayan Classic`,
         html,
+        idempotencyKey: `invoice:${order._id}:${String(email).toLowerCase()}`,
     });
+    return enqueued;
 };
 
 const sendInvoice = async (req, res) => {
@@ -961,17 +1155,26 @@ const sendInvoice = async (req, res) => {
             return res.status(404).send({ message: "Order not found" });
         }
 
-        const email = req.body?.email || order.shippingAddress?.email || order.guestEmail || order.email;
+        const isAdmin = req.user?.role === "admin";
+        const isOwner = Boolean(order.userId && req.user?.id && String(order.userId) === String(req.user.id));
+        if (!isAdmin && !isOwner) {
+            return res.status(403).send({ message: "Forbidden" });
+        }
+
+        const email = order.shippingAddress?.email || order.guestEmail || order.email;
         if (!email) {
             return res.status(400).send({ message: "No email address found for this order" });
         }
 
         const mailResult = await sendInvoiceEmail(order, email);
-        if (!mailResult) {
-            return res.status(500).send({ message: "Failed to send invoice email via SMTP" });
+        if (!mailResult || (!mailResult.queued && mailResult.reason !== "duplicate")) {
+            return res.status(500).send({ message: "Failed to persist invoice email job" });
         }
 
-        res.send({ message: "Invoice sent successfully", mailResult });
+        res.status(202).send({
+            message: mailResult.reason === "duplicate" ? "Invoice email already queued" : "Invoice queued for delivery",
+            mailResult,
+        });
     } catch (error) {
         console.log(error);
         res.status(500).send({ message: "Failed to send invoice" });
@@ -1060,17 +1263,32 @@ const deleteOrder = async (req, res) => {
     try {
         const { id } = req.params;
         const db = getDB();
+        const client = getClient();
         const ordersCollection = db.collection("orders");
 
-        const result = await ordersCollection.deleteOne(buildIdQuery(id));
-
-        if (result.deletedCount === 0) {
-            return res.status(404).send({ message: "Order not found" });
+        let deletedOrder = null;
+        const session = client.startSession();
+        try {
+            await session.withTransaction(async () => {
+                const delRes = await ordersCollection.findOneAndDelete(buildIdQuery(id), { session });
+                deletedOrder = unwrapFindOneAndUpdate(delRes);
+                if (!deletedOrder) {
+                    throw new StockValidationError(404, "Order not found");
+                }
+                if (deletedOrder.orderStatus !== "cancelled" && deletedOrder.orderStatus !== "delivered") {
+                    await restoreOrderStockInSession(db, deletedOrder, session);
+                }
+            });
+        } finally {
+            await session.endSession();
         }
 
-        clearCache();
+        invalidateOrderCaches();
         res.send({ message: "Order deleted successfully" });
     } catch (error) {
+        if (error instanceof StockValidationError) {
+            return res.status(error.status).send({ message: error.message });
+        }
         console.log(error);
         res.status(500).send({ message: "Internal Server Error" });
     }

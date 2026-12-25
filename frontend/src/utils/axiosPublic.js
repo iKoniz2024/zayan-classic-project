@@ -3,6 +3,7 @@ import { getApiUrl } from "./getApiUrl";
 
 const axiosPublic = axios.create({
   baseURL: getApiUrl(),
+  timeout: 15000,
   withCredentials: true,
   headers: {
     "Content-Type": "application/json",

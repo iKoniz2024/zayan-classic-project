@@ -8,17 +8,31 @@ const getAllUsers = async (req, res) => {
 
         const usersCollection = db.collection("users");
 
-        const users = await usersCollection.find(
-            {},
-            {
-                projection: {
-                    password: 0
-                }
-            }
-        ).toArray();
+        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+        const skip = (page - 1) * limit;
+
+        const [totalUsers, users] = await Promise.all([
+            usersCollection.countDocuments({}),
+            usersCollection
+                .find(
+                    {},
+                    {
+                        projection: {
+                            password: 0
+                        }
+                    }
+                )
+                .sort({ createdAt: -1 })
+                .skip(skip)
+                .limit(limit)
+                .toArray()
+        ]);
 
         res.status(200).send({
-            totalUsers: users.length,
+            totalUsers,
+            currentPage: page,
+            totalPages: Math.ceil(totalUsers / limit) || 1,
             users
         });
 

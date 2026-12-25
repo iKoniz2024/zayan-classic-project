@@ -7,6 +7,9 @@ const {
 } = require("../controllers/auth.controller");
 
 const validate = require("../middlewares/validate");
+const { createRateLimiter } = require("../middlewares/rateLimiter");
+
+const authLimiter = createRateLimiter({ windowMs: 60 * 1000, maxRequests: 15, message: "Too many authentication attempts. Please wait a minute." });
 
 const {
     loginSchema
@@ -16,6 +19,7 @@ const router = express.Router();
 
 router.post(
     "/login",
+    authLimiter,
     validate(loginSchema),
     login
 );
@@ -25,6 +29,6 @@ router.post(
     logout
 );
 
-router.post("/refresh-token", refreshToken);
+router.post("/refresh-token", authLimiter, refreshToken);
 
 module.exports = router;

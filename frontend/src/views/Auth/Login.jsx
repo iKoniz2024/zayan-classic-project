@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from "react";
+import OptimizedImage from "@/components/ui/OptimizedImage";
 
 import { useForm } from "react-hook-form";
 import toast from "react-hot-toast";
@@ -87,7 +88,7 @@ export default function Login({ children }) {
       </Helmet>
       <div className="w-full max-w-md">
         <div className="mb-8 text-center">
-          {logo && <img src={logo} alt={siteName} className="mx-auto mb-4 h-20 w-auto dark:invert" />}
+          {logo && <OptimizedImage src={logo} alt={siteName} width={160} height={80} className="mx-auto mb-4 h-20 w-auto dark:invert" />}
           <h1 className="text-2xl font-bold text-foreground">{siteName}</h1>
         </div>
 

@@ -1,5 +1,7 @@
 "use client";
 
+import OptimizedImage from "@/components/ui/OptimizedImage";
+
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -213,7 +215,7 @@ export default function Cart({ children }) {
                   className="size-20 shrink-0 overflow-hidden rounded-lg bg-muted sm:size-24"
                 >
                   {item.colorImage || item.thumbnail ? (
-                    <img
+                    <OptimizedImage width={96} height={96} loading="lazy"
                       src={item.colorImage || item.thumbnail}
                       alt={item.title || "Product"}
                       className="h-full w-full object-cover"

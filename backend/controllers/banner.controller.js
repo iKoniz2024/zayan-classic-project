@@ -2,6 +2,7 @@ const { ObjectId } = require("mongodb");
 const { getDB } = require("../config/db");
 const { withCache, clearCache } = require("../utils/cache");
 const { buildIdQuery } = require("../utils/buildIdQuery");
+const { processImage, safeDeleteCloudinaryImage } = require("../utils/imageStorage");
 
 const createBanner = async (req, res) => {
     try {
@@ -12,7 +13,7 @@ const createBanner = async (req, res) => {
 
         const newBanner = {
             title,
-            image,
+            image: await processImage(image, "banners"),
             link,
             isActive,
             createdAt: new Date(),
@@ -21,7 +22,7 @@ const createBanner = async (req, res) => {
 
         const result = await bannersCollection.insertOne(newBanner);
 
-        clearCache();
+        clearCache("banners");
 
         res.status(201).send({
             message: "Banner created successfully",
@@ -68,14 +69,18 @@ const updateBanner = async (req, res) => {
         const { id } = req.params;
         const db = getDB();
         const bannersCollection = db.collection("banners");
+        const updateData = { ...req.body, updatedAt: new Date() };
+        if (updateData.image !== undefined) {
+            updateData.image = await processImage(updateData.image, "banners");
+        }
         const result = await bannersCollection.updateOne(
             buildIdQuery(id),
-            { $set: { ...req.body, updatedAt: new Date() } }
+            { $set: updateData }
         );
         if (result.matchedCount === 0) {
             return res.status(404).send({ message: "Banner not found" });
         }
-        clearCache();
+        clearCache("banners");
         res.send({ message: "Banner updated successfully" });
     } catch (error) {
         console.log(error);
@@ -88,11 +93,15 @@ const deleteBanner = async (req, res) => {
         const { id } = req.params;
         const db = getDB();
         const bannersCollection = db.collection("banners");
+        const existing = await bannersCollection.findOne(buildIdQuery(id), { projection: { _id: 1, image: 1 } });
         const result = await bannersCollection.deleteOne(buildIdQuery(id));
         if (result.deletedCount === 0) {
             return res.status(404).send({ message: "Banner not found" });
         }
-        clearCache();
+        if (existing?.image) {
+            safeDeleteCloudinaryImage(db, existing.image, existing._id).catch(() => {});
+        }
+        clearCache("banners");
         res.send({ message: "Banner deleted successfully" });
     } catch (error) {
         console.log(error);

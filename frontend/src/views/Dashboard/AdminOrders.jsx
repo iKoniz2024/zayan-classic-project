@@ -1,7 +1,7 @@
 "use client";
 
 import Link from 'next/link';
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { motion } from "framer-motion";
@@ -41,9 +41,10 @@ export default function AdminOrders({ children }) {
   const limit = 10;
 
   const { data, isLoading } = useQuery({
-    queryKey: ["admin-orders"],
-    queryFn: getAllOrders,
-    staleTime: 5 * 60 * 1000,
+    queryKey: ["admin-orders", page, statusFilter],
+    queryFn: () => getAllOrders({ page, limit, status: statusFilter }),
+    staleTime: 60 * 1000,
+    placeholderData: (prev) => prev,
   });
 
   const orders = Array.isArray(data) ? data : data?.orders ?? [];
@@ -112,19 +113,21 @@ export default function AdminOrders({ children }) {
     },
   });
 
-  const filteredOrders =
-    statusFilter === "all"
-      ? orders
-      : orders.filter((o) => o.orderStatus === statusFilter);
+  const totalOrdersCount = data?.totalOrders ?? orders.length;
+  const totalPages = data?.totalPages ?? Math.max(Math.ceil(totalOrdersCount / limit), 1);
+  const paginatedOrders = orders;
+  const filteredOrders = orders;
 
-  const totalPages = Math.ceil(filteredOrders.length / limit);
-  const paginatedOrders = filteredOrders.slice((page - 1) * limit, page * limit);
+  const statusCounts = useMemo(() => {
+    if (data?.statusCounts) return data.statusCounts;
+    return orders.reduce((acc, o) => {
+      const s = o.orderStatus || "pending";
+      acc[s] = (acc[s] || 0) + 1;
+      return acc;
+    }, {});
+  }, [data?.statusCounts, orders]);
 
-  const statusCounts = orders.reduce((acc, o) => {
-    const s = o.orderStatus || "pending";
-    acc[s] = (acc[s] || 0) + 1;
-    return acc;
-  }, {});
+  const allOrdersCount = data?.allOrdersCount ?? (statusFilter === "all" ? totalOrdersCount : orders.length);
 
   const formatDate = (d) =>
     new Date(d).toLocaleDateString("en-US", {
@@ -143,24 +146,30 @@ export default function AdminOrders({ children }) {
       </Helmet>
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold tracking-tight text-foreground">
-          Orders ({filteredOrders.length})
+          Orders ({totalOrdersCount})
         </h1>
       </div>
 
       <div className="flex items-center gap-2 overflow-x-auto pb-2 -mx-1 px-1 [&::-webkit-scrollbar]:hidden shrink-0">
         <button
-          onClick={() => setStatusFilter("all")}
+          onClick={() => {
+            setStatusFilter("all");
+            setPage(1);
+          }}
           className={`rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${statusFilter === "all"
               ? "border-primary bg-primary text-primary-foreground"
               : "border-border bg-card text-muted-foreground hover:bg-muted"
             }`}
         >
-          All ({orders.length})
+          All ({allOrdersCount})
         </button>
         {statusOptions.map((status) => (
           <button
             key={status}
-            onClick={() => setStatusFilter(status)}
+            onClick={() => {
+              setStatusFilter(status);
+              setPage(1);
+            }}
             className={`rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${statusFilter === status
                 ? "border-primary bg-primary text-primary-foreground"
                 : "border-border bg-card text-muted-foreground hover:bg-muted"
@@ -302,7 +311,7 @@ export default function AdminOrders({ children }) {
           {totalPages > 1 && (
             <div className="flex items-center justify-between border-t border-border px-4 py-3">
               <p className="text-sm text-muted-foreground">
-                Showing {((page - 1) * limit) + 1}-{Math.min(page * limit, filteredOrders.length)} of {filteredOrders.length}
+                Showing {((page - 1) * limit) + 1}-{Math.min(page * limit, totalOrdersCount)} of {totalOrdersCount}
               </p>
               <div className="flex items-center gap-2">
                 <Button

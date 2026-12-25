@@ -1,9 +1,11 @@
 "use client";
 
-import Link from 'next/link';
-import { useState } from "react";
+import OptimizedImage from "@/components/ui/OptimizedImage";
 
-import { motion } from "framer-motion";
+import Link from 'next/link';
+import { useState, useRef, useEffect } from "react";
+
+import { m } from "framer-motion";
 import { formatBDT } from "@/utils/currency";
 import OrderModal from "@/components/ui/OrderModal";
 import { useQueryClient } from "@tanstack/react-query";
@@ -21,18 +23,35 @@ export default function NewArrivalsProductCard({ product, index }) {
     : null;
   const isOutOfStock = product.stock === 0;
 
+  const prefetchTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    };
+  }, []);
+
   const handlePrefetch = () => {
-    if (product?._id) {
+    if (!product?._id || queryClient.getQueryData(["product", product._id])) return;
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = setTimeout(() => {
       queryClient.prefetchQuery({
         queryKey: ["product", product._id],
         queryFn: () => getProductById(product._id),
       });
+    }, 150);
+  };
+
+  const cancelPrefetch = () => {
+    if (prefetchTimerRef.current) {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
     }
   };
 
   return (
     <>
-      <motion.div
+      <m.div
         custom={index}
         initial="hidden"
         whileInView="visible"
@@ -52,13 +71,15 @@ export default function NewArrivalsProductCard({ product, index }) {
             href={`/product/${product._id}`}
             className="block"
             onMouseEnter={handlePrefetch}
-            onTouchStart={handlePrefetch}
+            onMouseLeave={cancelPrefetch}
           >
             <div className="relative aspect-3/4 overflow-hidden bg-muted">
-              <img
+              <OptimizedImage
+                fill
+                sizes="(max-width: 640px) 50vw, (max-width: 1024px) 25vw, 20vw"
                 src={product.thumbnail || product.images?.[0] || null}
                 alt={product.title}
-                className="h-full w-full object-cover transition-transform duration-300 hover:scale-105"
+                className="object-cover transition-transform duration-300 hover:scale-105"
                 loading="lazy"
                 decoding="async"
               />
@@ -106,7 +127,7 @@ export default function NewArrivalsProductCard({ product, index }) {
             </div>
           )}
         </div>
-      </motion.div>
+      </m.div>
 
       {!isAdmin && (
         <OrderModal
