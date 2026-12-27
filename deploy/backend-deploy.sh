@@ -11,6 +11,7 @@ BACKEND_PORT="${BACKEND_PORT:-5000}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-10}"
 HEALTH_DELAY="${HEALTH_DELAY:-1}"
 TARGET_BRANCH="${TARGET_BRANCH:-main}"
+KEEP_BACKUPS="${KEEP_BACKUPS:-5}"
 
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
@@ -86,4 +87,18 @@ fi
 
 pm2 save
 pm2 list
+
+# Prune old backend backups beyond KEEP_BACKUPS to prevent unbounded disk growth
+if [ -d "$BACKUP_ROOT" ]; then
+  idx=0
+  while IFS= read -r old_backup; do
+    [ -n "$old_backup" ] || continue
+    idx=$((idx + 1))
+    if [ "$idx" -le "$KEEP_BACKUPS" ]; then
+      continue
+    fi
+    rm -rf "$old_backup"
+  done < <(ls -1dt "$BACKUP_ROOT"/20* 2>/dev/null || true)
+fi
+
 echo "Backend deployed successfully (backup: $BACKUP_TAR)"

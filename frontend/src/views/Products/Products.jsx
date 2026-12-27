@@ -3,7 +3,7 @@
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
 import { useState, useMemo, useEffect } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { Search, SlidersHorizontal, X, ChevronLeft, ChevronRight } from "lucide-react";
 import { getProducts } from "@/services/product.api";
 import { getCategories } from "@/services/category.api";
@@ -181,7 +181,7 @@ export default function Products({ initialCategories, initialProducts }) {
       <Helmet><title>{`Products | ${siteName}`}</title></Helmet>
       <div className="shrink-0 px-4 pt-8 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-7xl">
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5 }}
@@ -198,7 +198,7 @@ export default function Products({ initialCategories, initialProducts }) {
                 <> for &ldquo;<span className="font-medium text-foreground">{searchQuery}</span>&rdquo;</>
               )}
             </p>
-          </motion.div>
+          </m.div>
         </div>
       </div>
 

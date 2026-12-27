@@ -31,6 +31,14 @@ const client = new MongoClient(uri, {
 let db;
 let connectPromise = null;
 
+client.on("error", (err) => {
+    console.error("[MongoDB Client Error]:", err?.message || err);
+});
+
+client.on("topologyClosed", () => {
+    console.warn("[MongoDB Topology Closed] Connection pool closed.");
+});
+
 async function connectDB() {
     if (db) return db;
     if (connectPromise) return connectPromise;
@@ -70,4 +78,14 @@ function getClient() {
     return client;
 }
 
-module.exports = { connectDB, getDB, getClient };
+async function closeDB() {
+    db = undefined;
+    connectPromise = null;
+    try {
+        await client.close();
+    } catch (err) {
+        console.error("[MongoDB Close Error]:", err?.message || err);
+    }
+}
+
+module.exports = { connectDB, getDB, getClient, closeDB };

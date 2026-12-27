@@ -8,7 +8,8 @@ const { cacheControlMiddleware } = require("./middlewares/cacheControl");
 
 dotenv.config({ path: path.join(__dirname, ".env") });
 
-const { connectDB } = require("./config/db");
+const { connectDB, getDB, closeDB } = require("./config/db");
+const { stopMailWorker } = require("./config/mail");
 
 const productRoutes = require("./routes/products.route");
 const categoryRoutes = require("./routes/categories.route");
@@ -91,19 +92,86 @@ app.get("/", (req, res) => {
     res.send("Zayan Classic Server is Running...");
 });
 
+app.get("/api/health", async (req, res) => {
+    try {
+        const database = getDB();
+        if (!database) {
+            return res.status(503).json({ ok: false, db: "disconnected" });
+        }
+        await database.command({ ping: 1 }, { maxTimeMS: 2000 });
+        return res.status(200).json({ ok: true, db: "connected" });
+    } catch (err) {
+        return res.status(503).json({ ok: false, db: "error", message: err?.message || "Health check failed" });
+    }
+});
+
+let httpServer = null;
+let isShuttingDown = false;
+
+async function gracefulShutdown(signal, exitCode = 0) {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`[Server] Received ${signal}; shutting down gracefully...`);
+
+    const forceTimer = setTimeout(() => {
+        console.error("[Server] Forced exit after shutdown timeout.");
+        process.exit(exitCode || 1);
+    }, 10000);
+    if (typeof forceTimer.unref === "function") {
+        forceTimer.unref();
+    }
+
+    try {
+        stopMailWorker();
+        if (httpServer) {
+            await new Promise((resolve) => httpServer.close(resolve));
+        }
+        await closeDB();
+    } catch (err) {
+        console.error("[Server] Error during shutdown:", err?.message || err);
+        process.exit(1);
+    }
+
+    clearTimeout(forceTimer);
+    process.exit(exitCode);
+}
+
 if (process.env.VERCEL) {
     module.exports = app;
 } else {
+    process.on("SIGTERM", () => gracefulShutdown("SIGTERM", 0));
+    process.on("SIGINT", () => gracefulShutdown("SIGINT", 0));
+    process.on("unhandledRejection", (reason) => {
+        console.error("[Server] Unhandled Rejection:", reason);
+        gracefulShutdown("unhandledRejection", 1);
+    });
+    process.on("uncaughtException", (err) => {
+        console.error("[Server] Uncaught Exception:", err);
+        gracefulShutdown("uncaughtException", 1);
+    });
     startServer();
 }
 
 async function startServer() {
-    try {
-        await connectDB();
-        app.listen(port, () => {
-            console.log(`Server running on port ${port}`);
-        });
-    } catch (error) {
-        console.log(error);
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+            await connectDB();
+            httpServer = app.listen(port, () => {
+                console.log(`Server running on port ${port}`);
+            });
+            httpServer.on("error", (err) => {
+                console.error("[Server] HTTP server error:", err);
+                gracefulShutdown("httpServerError", 1);
+            });
+            return;
+        } catch (error) {
+            console.error(`[Server] Startup attempt ${attempt}/${maxAttempts} failed:`, error?.message || error);
+            if (attempt === maxAttempts) {
+                console.error("[Server] Fatal startup failure; exiting with code 1 for PM2 restart.");
+                process.exit(1);
+            }
+            await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+        }
     }
 }

@@ -86,9 +86,9 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
     queryKey: ["product", id],
     queryFn: () => getProductById(id),
     initialData: () => {
-      // Only treat as authoritative initialData if it's a complete product object
+      // Only treat as authoritative initialData if it's a complete product object (not a stripped catalog item)
       const hasFullDetails = (p) =>
-        p && (p.images?.length > 1 || (p.sizeMeasurements && p.sizeMeasurements.length > 0) || p.description || p.sizeChart);
+        Boolean(p && ("sku" in p || "meta" in p || "description" in p || p.images?.length > 1 || p.sizeMeasurements?.length > 0 || p.sizeChart));
       if (hasFullDetails(initialProduct)) return initialProduct;
       const cached = queryClient.getQueryData(["product", id]);
       if (hasFullDetails(cached)) return cached;
@@ -404,6 +404,7 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
             <div className="relative overflow-hidden border border-border bg-muted">
               <OptimizedImage
                 width={600} height={750} priority src={mainDisplayImage}
+                sizes="(max-width: 1024px) 100vw, 35vw"
                 alt={product.title}
                 className="aspect-4/5 w-full object-cover"
               />

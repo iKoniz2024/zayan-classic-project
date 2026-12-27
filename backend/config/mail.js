@@ -224,6 +224,13 @@ const startMailWorker = (db) => {
   }
 };
 
+const stopMailWorker = () => {
+  if (workerTimer) {
+    clearInterval(workerTimer);
+    workerTimer = null;
+  }
+};
+
 /**
  * Persists an email job to MongoDB `email_jobs` before returning so emails survive
  * PM2 restarts/crashes and are never lost silently.
@@ -296,4 +303,5 @@ module.exports = {
   claimNextMailJob,
   processMailQueue,
   startMailWorker,
+  stopMailWorker,
 };

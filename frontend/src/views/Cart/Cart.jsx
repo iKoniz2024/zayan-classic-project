@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { Minus, Plus, Trash2, ShoppingBag, ArrowLeft, AlertTriangle } from "lucide-react";
 import useCart from "@/hooks/useCart";
 import { Button } from "@/components/ui/Button";
@@ -202,8 +202,8 @@ export default function Cart({ children }) {
         <div className="grid gap-8 lg:grid-cols-3">
           <div className="space-y-4 lg:col-span-2">
             {itemStatuses.map(({ item, ok, message }, i) => (
-              <motion.div
-                key={item.productId}
+              <m.div
+                key={`${item.productId}-${item.size || ""}-${item.color || ""}`}
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: i * 0.05 }}
@@ -306,7 +306,7 @@ export default function Cart({ children }) {
                     </div>
                   </div>
                 </div>
-              </motion.div>
+              </m.div>
             ))}
           </div>
 

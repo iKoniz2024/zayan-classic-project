@@ -9,7 +9,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import toast from "react-hot-toast";
 import { ArrowLeft } from "lucide-react";
 import { createGuestOrder, sendOrderInvoice } from "@/services/order.api";
@@ -263,13 +263,13 @@ export default function Checkout({ children }) {
       <Helmet><title>{`Checkout | ${siteName}`}</title></Helmet>
       <div className="mx-auto max-w-5xl w-full">
         <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <motion.h1
+          <m.h1
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             className="text-xl sm:text-2xl font-bold tracking-tight text-foreground"
           >
             Checkout
-          </motion.h1>
+          </m.h1>
           <Button
             variant="ghost"
             size="sm"
@@ -290,7 +290,7 @@ export default function Checkout({ children }) {
 
         <form onSubmit={handleSubmit(onSubmit)} className="w-full max-w-full overflow-hidden">
           <div className="grid gap-6 lg:gap-8 lg:grid-cols-5 w-full max-w-full">
-            <motion.div
+            <m.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.1 }}
@@ -397,9 +397,9 @@ export default function Checkout({ children }) {
                   </div>
                 </div>
               </div>
-            </motion.div>
+            </m.div>
 
-            <motion.div
+            <m.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.2 }}
@@ -410,7 +410,7 @@ export default function Checkout({ children }) {
 
                 <div className="mb-4 max-h-60 space-y-3 overflow-y-auto">
                   {items.map((item) => (
-                    <div key={item.productId} className="flex items-center gap-2 sm:gap-3 overflow-hidden">
+                    <div key={`${item.productId}-${item.size || ""}-${item.color || ""}`} className="flex items-center gap-2 sm:gap-3 overflow-hidden">
                       <OptimizedImage width={48} height={48} loading="lazy"
                         src={item.thumbnail}
                         alt={item.title}
@@ -457,7 +457,7 @@ export default function Checkout({ children }) {
                   {orderMutation.isPending ? "Placing Order..." : "Place Order"}
                 </Button>
               </div>
-            </motion.div>
+            </m.div>
           </div>
         </form>
       </div>
