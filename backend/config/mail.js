@@ -1,6 +1,5 @@
 const nodemailer = require("nodemailer");
 const crypto = require("crypto");
-const dbModule = require("./db");
 
 const host = process.env.SMTP_HOST || "smtp.gmail.com";
 const isGmail = host.includes("gmail") || (process.env.SMTP_USER || "").endsWith("@gmail.com");
@@ -67,6 +66,14 @@ const workerId = `mail-worker-${process.pid}-${crypto.randomBytes(3).toString("h
 let isProcessing = false;
 let rerunRequested = false;
 let workerTimer = null;
+let activeDb = null;
+
+const resolveDb = (dbOverride = null) => {
+  if (dbOverride) return dbOverride;
+  if (activeDb) return activeDb;
+  const dbMod = require("./db");
+  return typeof dbMod.getDB === "function" ? dbMod.getDB() : null;
+};
 
 const sendMailWithTimeout = async (payload) => {
   let timer;
@@ -119,8 +126,11 @@ const processMailQueue = async (dbOverride = null, customSendMail = sendMailWith
     rerunRequested = true;
     return 0;
   }
-  const db = dbOverride || dbModule.getDB();
-  if (!db) return 0;
+  const db = resolveDb(dbOverride);
+  if (!db) {
+    rerunRequested = false;
+    return 0;
+  }
 
   isProcessing = true;
   let processedCount = 0;
@@ -211,6 +221,7 @@ const processMailQueue = async (dbOverride = null, customSendMail = sendMailWith
 
 const startMailWorker = (db) => {
   if (!db) return;
+  activeDb = db;
   setImmediate(() => {
     processMailQueue(db).catch(() => {});
   });
@@ -229,6 +240,7 @@ const stopMailWorker = () => {
     clearInterval(workerTimer);
     workerTimer = null;
   }
+  activeDb = null;
 };
 
 /**
@@ -241,7 +253,7 @@ const enqueueMail = async ({ to, subject, html, idempotencyKey = "", maxRetries 
     return { queued: false, reason: "invalid_payload" };
   }
 
-  const db = dbOverride || dbModule.getDB();
+  const db = resolveDb(dbOverride);
   if (!db) {
     console.error(`[Mail Queue Error] Database unavailable; cannot persist email to ${recipient}`);
     return { queued: false, reason: "db_unavailable" };
