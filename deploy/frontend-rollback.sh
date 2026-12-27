@@ -27,6 +27,23 @@ if [ -z "$PREV_TARGET" ] || [ ! -f "$PREV_TARGET/.next/standalone/server.js" ]; 
   exit 1
 fi
 
+ROLLED_BACK_FROM=""
+if [ -L "$CURRENT_LINK" ]; then
+  ROLLED_BACK_FROM="$(readlink -f "$CURRENT_LINK" || true)"
+fi
+if [ -n "$ROLLED_BACK_FROM" ] && [ "$ROLLED_BACK_FROM" != "$PREV_TARGET" ] && [ -d "$ROLLED_BACK_FROM/.next/static" ]; then
+  echo "Retaining hashed static assets from $ROLLED_BACK_FROM into $PREV_TARGET (chunks/css/media only, no-clobber)..."
+  while IFS= read -r target_static_dir; do
+    [ -n "$target_static_dir" ] || continue
+    for subdir in chunks css media; do
+      if [ -d "$ROLLED_BACK_FROM/.next/static/$subdir" ]; then
+        mkdir -p "$target_static_dir/$subdir"
+        cp -rn "$ROLLED_BACK_FROM/.next/static/$subdir/." "$target_static_dir/$subdir/" 2>/dev/null || true
+      fi
+    done
+  done < <(find "$PREV_TARGET/.next/standalone" -maxdepth 3 -type d -path '*/.next/static')
+fi
+
 atomic_link() {
   local target="$1"
   local link_path="$2"

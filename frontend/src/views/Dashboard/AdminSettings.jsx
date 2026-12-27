@@ -323,6 +323,7 @@ export default function AdminSettings({ children }) {
             <Input
               value={displaySiteName}
               onChange={handleSiteNameChange}
+              autoComplete="organization"
               placeholder={settingsName}
             />
           </div>
@@ -332,6 +333,8 @@ export default function AdminSettings({ children }) {
             <Input
               value={displayEmail}
               onChange={(e) => { setEmailEdited(true); setContactEmail(e.target.value); }}
+              type="email"
+              autoComplete="email"
               placeholder="info@example.com"
             />
           </div>
@@ -341,6 +344,8 @@ export default function AdminSettings({ children }) {
             <Input
               value={displayPhone}
               onChange={(e) => { setPhoneEdited(true); setContactPhone(e.target.value); }}
+              type="tel"
+              autoComplete="tel"
               placeholder="+880 1XXXXXXXXX"
             />
           </div>
@@ -350,6 +355,7 @@ export default function AdminSettings({ children }) {
             <Input
               value={displayAddress}
               onChange={(e) => { setAddressEdited(true); setAddress(e.target.value); }}
+              autoComplete="street-address"
               placeholder="Dhaka, Bangladesh"
             />
           </div>
@@ -489,6 +495,7 @@ export default function AdminSettings({ children }) {
                       <Input
                         value={pixel.name || ""}
                         onChange={(e) => handlePixelChange(index, "name", e.target.value)}
+                        autoComplete="off"
                         placeholder="e.g. Main Ad Account"
                       />
                     </div>
@@ -497,6 +504,7 @@ export default function AdminSettings({ children }) {
                       <Input
                         value={pixel.pixelId || ""}
                         onChange={(e) => handlePixelChange(index, "pixelId", e.target.value)}
+                        autoComplete="off"
                         placeholder="e.g. 1767220244512872"
                       />
                     </div>
@@ -552,6 +560,7 @@ export default function AdminSettings({ children }) {
                       <Input
                         value={pixel.testEventCode || ""}
                         onChange={(e) => handlePixelChange(index, "testEventCode", e.target.value)}
+                        autoComplete="off"
                         placeholder="e.g. TEST81289"
                       />
                     </div>
@@ -608,6 +617,7 @@ export default function AdminSettings({ children }) {
             <Input
               value={gtmId}
               onChange={(e) => setGtmId(e.target.value)}
+              autoComplete="off"
               placeholder="e.g. GTM-XXXXXXX"
             />
             <p className="mt-1.5 text-[11px] text-muted-foreground">

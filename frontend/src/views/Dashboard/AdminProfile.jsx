@@ -106,6 +106,7 @@ export default function AdminProfile() {
                 </label>
                 <Input
                   {...register("name")}
+                  autoComplete="name"
                   placeholder="Your full name"
                   className={`bg-muted/30 ${errors.name ? "border-red-500" : ""}`}
                 />
@@ -119,6 +120,7 @@ export default function AdminProfile() {
                 </label>
                 <Input
                   {...register("phone")}
+                  autoComplete="tel"
                   placeholder="+880 1XXXXXXXXX"
                   className={`bg-muted/30 ${errors.phone ? "border-red-500" : ""}`}
                 />
@@ -132,6 +134,7 @@ export default function AdminProfile() {
                 </label>
                 <Input
                   {...register("address")}
+                  autoComplete="street-address"
                   placeholder="Your address"
                   className={`bg-muted/30 ${errors.address ? "border-red-500" : ""}`}
                 />

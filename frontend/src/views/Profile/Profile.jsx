@@ -99,6 +99,7 @@ export default function Profile({ children }) {
                 </label>
                 <Input
                   {...register("name")}
+                  autoComplete="name"
                   placeholder="Your name"
                   className={errors.name ? "border-gray-500" : ""}
                 />
@@ -112,6 +113,7 @@ export default function Profile({ children }) {
                 </label>
                 <Input
                   {...register("phone")}
+                  autoComplete="tel"
                   placeholder="+880 1XXXXXXXXX"
                   className={errors.phone ? "border-gray-500" : ""}
                 />
@@ -125,6 +127,7 @@ export default function Profile({ children }) {
                 </label>
                 <Input
                   {...register("address")}
+                  autoComplete="street-address"
                   placeholder="Your address"
                   className={errors.address ? "border-gray-500" : ""}
                 />

@@ -13,6 +13,7 @@ BACKEND_API_URL="${BACKEND_API_URL:-http://127.0.0.1:5000/api}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-10}"
 HEALTH_DELAY="${HEALTH_DELAY:-1}"
 KEEP_RELEASES="${KEEP_RELEASES:-3}"
+KEEP_STATIC_RELEASES="${KEEP_STATIC_RELEASES:-3}"
 
 mkdir -p "$PROJECT_ROOT" "$RELEASES_DIR"
 
@@ -123,6 +124,29 @@ fi
 if [ ! -d "$RELEASE_DIR/.next/standalone/.next/static" ] || [ ! -d "$RELEASE_DIR/.next/standalone/public" ]; then
   echo "ERROR: Missing standalone static or public assets in $RELEASE_DIR" >&2
   exit 1
+fi
+
+if [ "$KEEP_STATIC_RELEASES" -gt 0 ]; then
+  echo "[2b/6] Retaining hashed static assets from up to $KEEP_STATIC_RELEASES previous releases (chunks/css/media only, no-clobber)..."
+  retained_count=0
+  while IFS= read -r prev_rel; do
+    [ -n "$prev_rel" ] || continue
+    [ "$prev_rel" != "$RELEASE_DIR" ] || continue
+    [ -d "$prev_rel/.next/static" ] || continue
+    retained_count=$((retained_count + 1))
+    if [ "$retained_count" -gt "$KEEP_STATIC_RELEASES" ]; then
+      break
+    fi
+    while IFS= read -r target_static_dir; do
+      [ -n "$target_static_dir" ] || continue
+      for subdir in chunks css media; do
+        if [ -d "$prev_rel/.next/static/$subdir" ]; then
+          mkdir -p "$target_static_dir/$subdir"
+          cp -rn "$prev_rel/.next/static/$subdir/." "$target_static_dir/$subdir/" 2>/dev/null || true
+        fi
+      done
+    done < <(find "$RELEASE_DIR/.next/standalone" -maxdepth 3 -type d -path '*/.next/static')
+  done < <(ls -1dt "$RELEASES_DIR"/frontend-* 2>/dev/null || true)
 fi
 
 echo "[3/6] Capturing previous release target and atomically switching current-frontend..."

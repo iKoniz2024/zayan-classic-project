@@ -307,6 +307,7 @@ export default function Checkout({ children }) {
                     </label>
                     <Input
                       {...register("fullName")}
+                      autoComplete="name"
                       placeholder="John Doe"
                       className={errors.fullName ? "border-gray-500" : ""}
                     />
@@ -320,6 +321,7 @@ export default function Checkout({ children }) {
                     </label>
                     <Input
                       {...register("phone")}
+                      autoComplete="tel"
                       placeholder="+880 1XXXXXXXXX"
                       className={errors.phone ? "border-gray-500" : ""}
                     />
@@ -334,6 +336,7 @@ export default function Checkout({ children }) {
                     <Input
                       {...register("email")}
                       type="email"
+                      autoComplete="email"
                       placeholder="you@example.com (optional)"
                       className={errors.email ? "border-gray-500" : ""}
                     />
@@ -347,6 +350,7 @@ export default function Checkout({ children }) {
                     </label>
                     <Input
                       {...register("address")}
+                      autoComplete="street-address"
                       placeholder="123 Main Street, Apt 4B"
                       className={errors.address ? "border-gray-500" : ""}
                     />
@@ -360,6 +364,7 @@ export default function Checkout({ children }) {
                     </label>
                     <Input
                       {...register("city")}
+                      autoComplete="address-level2"
                       placeholder="Dhaka"
                       className={errors.city ? "border-gray-500" : ""}
                     />
