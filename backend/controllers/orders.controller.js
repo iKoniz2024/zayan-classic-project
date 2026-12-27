@@ -51,6 +51,44 @@ const restoreOrderStockInSession = async (db, order, session) => {
     return true;
 };
 
+const normalizePhoneDigits = (phone) => {
+    if (typeof phone !== "string") return "";
+    let cleaned = phone.replace(/\D/g, "");
+    if (!cleaned) return "";
+    if (/^01\d{9}$/.test(cleaned)) {
+        cleaned = `88${cleaned}`;
+    } else if (/^1\d{9}$/.test(cleaned)) {
+        cleaned = `880${cleaned}`;
+    }
+    return cleaned;
+};
+
+const isSameOrderIdempotencyOwner = (existingOrder, incomingOrder) => {
+    const existingUserId = existingOrder?.userId ? String(existingOrder.userId) : "";
+    const incomingUserId = incomingOrder?.userId ? String(incomingOrder.userId) : "";
+    if (existingUserId !== incomingUserId) {
+        return false;
+    }
+    if (incomingUserId) {
+        return true;
+    }
+    const existingPhone = normalizePhoneDigits(existingOrder?.guestPhone || existingOrder?.shippingAddress?.phone || "");
+    const incomingPhone = normalizePhoneDigits(incomingOrder?.guestPhone || incomingOrder?.shippingAddress?.phone || "");
+    return Boolean(existingPhone && incomingPhone && existingPhone === incomingPhone);
+};
+
+const isIdempotencyKeyDuplicateError = (err) => {
+    const isDup = err?.code === 11000 || /E11000/.test(err?.message || "");
+    if (!isDup) return false;
+    if (err?.keyPattern && typeof err.keyPattern === "object") {
+        return Object.prototype.hasOwnProperty.call(err.keyPattern, "idempotencyKey");
+    }
+    if (err?.keyValue && typeof err.keyValue === "object") {
+        return Object.prototype.hasOwnProperty.call(err.keyValue, "idempotencyKey");
+    }
+    return /\bidempotencyKey\b/.test(err?.message || "");
+};
+
 const executeTransactionalOrder = async ({ db, client, order, cartItems, clearCartUserId = null, idempotencyKey = null }) => {
     const productsCollection = db.collection("products");
     const ordersCollection = db.collection("orders");
@@ -61,68 +99,87 @@ const executeTransactionalOrder = async ({ db, client, order, cartItems, clearCa
 
     const session = client.startSession();
     try {
-        await session.withTransaction(async () => {
-            if (idempotencyKey) {
-                const existing = await ordersCollection.findOne({ idempotencyKey }, { session });
-                if (existing) {
-                    duplicateOrder = existing;
-                    return;
+        try {
+            await session.withTransaction(async () => {
+                if (idempotencyKey) {
+                    const existing = await ordersCollection.findOne({ idempotencyKey }, { session });
+                    if (existing) {
+                        if (!isSameOrderIdempotencyOwner(existing, order)) {
+                            throw new StockValidationError(409, "Idempotency key conflict");
+                        }
+                        duplicateOrder = existing;
+                        return;
+                    }
                 }
-            }
 
-            for (const [pid, totalQty] of qtyMap.entries()) {
-                const prodIdObj = new ObjectId(pid);
-                const updRes = await productsCollection.findOneAndUpdate(
-                    {
-                        _id: prodIdObj,
-                        stock: { $gte: totalQty },
-                        availabilityStatus: { $ne: "Out of Stock" },
-                    },
-                    [
+                for (const [pid, totalQty] of qtyMap.entries()) {
+                    const prodIdObj = new ObjectId(pid);
+                    const updRes = await productsCollection.findOneAndUpdate(
                         {
-                            $set: {
-                                stock: { $subtract: ["$stock", totalQty] },
-                                availabilityStatus: {
-                                    $cond: [
-                                        { $lte: [{ $subtract: ["$stock", totalQty] }, 0] },
-                                        "Out of Stock",
-                                        "In Stock",
-                                    ],
+                            _id: prodIdObj,
+                            stock: { $gte: totalQty },
+                            availabilityStatus: { $ne: "Out of Stock" },
+                        },
+                        [
+                            {
+                                $set: {
+                                    stock: { $subtract: ["$stock", totalQty] },
+                                    availabilityStatus: {
+                                        $cond: [
+                                            { $lte: [{ $subtract: ["$stock", totalQty] }, 0] },
+                                            "Out of Stock",
+                                            "In Stock",
+                                        ],
+                                    },
                                 },
                             },
-                        },
-                    ],
-                    { session, returnDocument: "after" }
-                );
-
-                const updatedProduct = unwrapFindOneAndUpdate(updRes);
-                if (!updatedProduct) {
-                    const currentProd = await productsCollection.findOne(
-                        { _id: prodIdObj },
-                        { session, projection: { title: 1, stock: 1, availabilityStatus: 1 } }
+                        ],
+                        { session, returnDocument: "after" }
                     );
-                    if (!currentProd) {
-                        throw new StockValidationError(404, "Product not found");
+
+                    const updatedProduct = unwrapFindOneAndUpdate(updRes);
+                    if (!updatedProduct) {
+                        const currentProd = await productsCollection.findOne(
+                            { _id: prodIdObj },
+                            { session, projection: { title: 1, stock: 1, availabilityStatus: 1 } }
+                        );
+                        if (!currentProd) {
+                            throw new StockValidationError(404, "Product not found");
+                        }
+                        if (currentProd.stock === 0 || currentProd.availabilityStatus === "Out of Stock") {
+                            throw new StockValidationError(400, `${currentProd.title} is out of stock`);
+                        }
+                        throw new StockValidationError(400, `Only ${currentProd.stock} ${currentProd.title} available in stock`);
                     }
-                    if (currentProd.stock === 0 || currentProd.availabilityStatus === "Out of Stock") {
-                        throw new StockValidationError(400, `${currentProd.title} is out of stock`);
-                    }
-                    throw new StockValidationError(400, `Only ${currentProd.stock} ${currentProd.title} available in stock`);
                 }
-            }
 
-            const orderToInsert = {
-                ...order,
-                stockDeducted: true,
-                stockRestored: false,
-                ...(idempotencyKey ? { idempotencyKey } : {}),
-            };
-            await ordersCollection.insertOne(orderToInsert, { session });
+                const orderToInsert = {
+                    ...order,
+                    stockDeducted: true,
+                    stockRestored: false,
+                    ...(idempotencyKey ? { idempotencyKey } : {}),
+                };
+                await ordersCollection.insertOne(orderToInsert, { session });
 
-            if (clearCartUserId) {
-                await cartsCollection.deleteOne({ userId: new ObjectId(clearCartUserId) }, { session });
+                if (clearCartUserId) {
+                    await cartsCollection.deleteOne({ userId: new ObjectId(clearCartUserId) }, { session });
+                }
+            });
+        } catch (txErr) {
+            if (idempotencyKey && isIdempotencyKeyDuplicateError(txErr)) {
+                const existing = await ordersCollection.findOne({ idempotencyKey });
+                if (existing) {
+                    if (!isSameOrderIdempotencyOwner(existing, order)) {
+                        throw new StockValidationError(409, "Idempotency key conflict");
+                    }
+                    duplicateOrder = existing;
+                } else {
+                    throw txErr;
+                }
+            } else {
+                throw txErr;
             }
-        });
+        }
     } finally {
         await session.endSession();
     }
@@ -457,18 +514,6 @@ const createGuestOrder = async (req, res) => {
             message: "Internal Server Error",
         });
     }
-};
-
-const normalizePhoneDigits = (phone) => {
-    if (typeof phone !== "string") return "";
-    let cleaned = phone.replace(/\D/g, "");
-    if (!cleaned) return "";
-    if (/^01\d{9}$/.test(cleaned)) {
-        cleaned = `88${cleaned}`;
-    } else if (/^1\d{9}$/.test(cleaned)) {
-        cleaned = `880${cleaned}`;
-    }
-    return cleaned;
 };
 
 const trackOrder = async (req, res) => {

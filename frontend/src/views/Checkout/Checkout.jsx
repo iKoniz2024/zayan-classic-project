@@ -123,13 +123,15 @@ export default function Checkout({ children }) {
   const idempotencyKeyRef = useRef("");
   const idempotencyCartKeyRef = useRef("");
 
-  if (checkoutCartKey && idempotencyCartKeyRef.current !== checkoutCartKey) {
-    idempotencyCartKeyRef.current = checkoutCartKey;
-    idempotencyKeyRef.current =
-      typeof crypto !== "undefined" && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-  }
+  useEffect(() => {
+    if (checkoutCartKey && idempotencyCartKeyRef.current !== checkoutCartKey) {
+      idempotencyCartKeyRef.current = checkoutCartKey;
+      idempotencyKeyRef.current =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+  }, [checkoutCartKey]);
 
   useEffect(() => {
     if (items.length > 0 && checkoutCartKey !== trackedCheckoutKeyRef.current) {
@@ -199,9 +201,16 @@ export default function Checkout({ children }) {
   });
 
   const onSubmit = (data) => {
+    if (orderMutation.isPending) return;
     if (items.length === 0) {
       toast.error("Your cart is empty");
       return;
+    }
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     }
 
     orderMutation.mutate({
