@@ -1,6 +1,5 @@
 "use client";
 
-import { Suspense } from "react";
 import Navbar from "@/views/sharedPages/Navbar";
 import Footer from "@/views/sharedPages/Footer";
 import FloatingButtons from "@/components/ui/FloatingButtons";
@@ -11,9 +10,7 @@ export default function MainLayout({ children, initialCategories }) {
   return (
     <>
       <div className="flex min-h-screen flex-col bg-background">
-        <Suspense fallback={<div className="h-16 sm:h-20 bg-background" />}>
-          <Navbar initialCategories={initialCategories} />
-        </Suspense>
+        <Navbar initialCategories={initialCategories} />
 
         <main className="flex-1 pb-28 lg:pb-0">
           {children}

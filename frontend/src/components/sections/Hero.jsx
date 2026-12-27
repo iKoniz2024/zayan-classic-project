@@ -48,9 +48,7 @@ export default function Hero({ initialData }) {
     return (
       <section id="hero" className="relative overflow-hidden py-4">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="flex h-80 items-center justify-center sm:h-100 lg:h-125">
-            <div className="size-8 animate-spin rounded-full border-4 border-foreground border-t-transparent" />
-          </div>
+          <div className="aspect-16/7 w-full animate-pulse rounded-2xl bg-muted sm:aspect-21/9" />
         </div>
       </section>
     );
@@ -60,10 +58,44 @@ export default function Hero({ initialData }) {
     return null;
   }
 
+  if (banners.length === 1) {
+    const banner = banners[0];
+    const imageSrc = banner.image || banner.images?.[0];
+    const singleSlide = (
+      <div className="relative aspect-16/7 w-full overflow-hidden rounded-2xl bg-muted sm:aspect-21/9">
+        <OptimizedImage
+          src={imageSrc}
+          alt={banner.title || "Banner 1"}
+          fill
+          sizes="(max-width: 768px) 100vw, (max-width: 1280px) 95vw, 1216px"
+          priority
+          fetchPriority="high"
+          loading="eager"
+          className="object-cover"
+        />
+      </div>
+    );
+
+    return (
+      <section id="hero" className="relative overflow-hidden py-4">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          {banner.link ? (
+            <Link href={banner.link} className="block w-full">
+              {singleSlide}
+            </Link>
+          ) : (
+            singleSlide
+          )}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section id="hero" className="relative overflow-hidden py-4">
       <style>{heroStyles}</style>
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="aspect-16/7 w-full overflow-hidden rounded-2xl bg-muted sm:aspect-21/9">
         <Swiper
           modules={[Autoplay, Pagination, Navigation]}
           spaceBetween={0}
@@ -75,7 +107,7 @@ export default function Hero({ initialData }) {
             nextEl: ".hero-next",
           }}
           loop={banners.length > 1}
-          className="hero-swiper relative overflow-hidden rounded-2xl"
+          className="hero-swiper relative h-full w-full overflow-hidden rounded-2xl"
         >
           {banners.map((banner, index) => {
             const imageSrc = banner.image || banner.images?.[0];
@@ -85,8 +117,10 @@ export default function Hero({ initialData }) {
                   src={imageSrc}
                   alt={banner.title || `Banner ${index + 1}`}
                   fill
-                  sizes="(max-width: 768px) 100vw, 1280px"
+                  sizes="(max-width: 768px) 100vw, (max-width: 1280px) 95vw, 1216px"
                   priority={index === 0}
+                  fetchPriority={index === 0 ? "high" : undefined}
+                  loading={index === 0 ? "eager" : "lazy"}
                   className="object-cover"
                 />
               </div>
@@ -122,6 +156,7 @@ export default function Hero({ initialData }) {
             </>
           )}
         </Swiper>
+        </div>
       </div>
     </section>
   );

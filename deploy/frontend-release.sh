@@ -9,6 +9,7 @@ PREV_LINK="${PREV_LINK:-$PROJECT_ROOT/prev-frontend}"
 LOCK_FILE="${LOCK_FILE:-$PROJECT_ROOT/.frontend-deploy.lock}"
 PM2_APP="${PM2_APP:-zayan-frontend}"
 PORT="${PORT:-3000}"
+BACKEND_API_URL="${BACKEND_API_URL:-http://127.0.0.1:5000/api}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-10}"
 HEALTH_DELAY="${HEALTH_DELAY:-1}"
 KEEP_RELEASES="${KEEP_RELEASES:-3}"
@@ -98,6 +99,12 @@ cleanup_on_error() {
   exit "$exit_code"
 }
 trap cleanup_on_error EXIT
+
+echo "[0/6] Verifying backend availability at $BACKEND_API_URL/categories (required for ISR build)..."
+if ! curl -sf --max-time 3 "$BACKEND_API_URL/categories" >/dev/null; then
+  echo "ERROR: Backend is unavailable at $BACKEND_API_URL/categories; aborting frontend build to prevent dynamic fallback." >&2
+  exit 1
+fi
 
 echo "[1/6] Staging new frontend release in $RELEASE_DIR (live site untouched, excluding node_modules/.next)..."
 mkdir -p "$RELEASE_DIR"

@@ -5,7 +5,6 @@ import OptimizedImage from "@/components/ui/OptimizedImage";
 import { useMemo } from "react";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion } from "framer-motion";
 import { getCategoriesWithCounts } from "@/services/category.api";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -55,17 +54,11 @@ export default function Categories({ initialData }) {
   return (
     <section id="categories" className="bg-background py-6 sm:py-10">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          transition={{ duration: 0.5 }}
-          className="mb-4"
-        >
+        <div className="mb-4">
           <h2 className="text-lg font-bold tracking-tight text-foreground sm:text-xl">
             Categories
           </h2>
-        </motion.div>
+        </div>
 
         {showSkeleton ? (
           <CategoriesSkeleton />
@@ -76,13 +69,7 @@ export default function Categories({ initialData }) {
         ) : (
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 sm:gap-3 md:grid-cols-6 lg:grid-cols-9">
             {categories.map((cat, i) => (
-              <motion.div
-                key={`${cat.slug}-${i}`}
-                initial={{ opacity: 0, y: 20 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: i * 0.03, duration: 0.3 }}
-              >
+              <div key={`${cat.slug}-${i}`}>
                 <Link
                   href={`/products?category=${cat.slug}`}
                   className="group block text-center"
@@ -93,7 +80,7 @@ export default function Categories({ initialData }) {
                         src={cat.image}
                         alt={cat.name}
                         fill
-                        sizes="(max-width: 768px) 25vw, 15vw"
+                        sizes="(max-width: 768px) 30vw, 130px"
                         className="object-cover transition-transform duration-300 group-hover:scale-110"
                       />
                     ) : (
@@ -108,7 +95,7 @@ export default function Categories({ initialData }) {
                     {cat.name}
                   </h3>
                 </Link>
-              </motion.div>
+              </div>
             ))}
           </div>
         )}

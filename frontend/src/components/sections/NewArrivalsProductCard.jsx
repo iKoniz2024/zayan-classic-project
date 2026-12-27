@@ -5,14 +5,13 @@ import OptimizedImage from "@/components/ui/OptimizedImage";
 import Link from 'next/link';
 import { useState, useRef, useEffect } from "react";
 
-import { m } from "framer-motion";
 import { formatBDT } from "@/utils/currency";
 import OrderModal from "@/components/ui/OrderModal";
 import { useQueryClient } from "@tanstack/react-query";
 import { getProductById } from "@/services/product.api";
 import { useAuth } from "@/hooks/useAuth";
 
-export default function NewArrivalsProductCard({ product, index }) {
+export default function NewArrivalsProductCard({ product, index, isLcp = false }) {
   const [showModal, setShowModal] = useState(false);
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -51,21 +50,7 @@ export default function NewArrivalsProductCard({ product, index }) {
 
   return (
     <>
-      <m.div
-        custom={index}
-        initial="hidden"
-        whileInView="visible"
-        viewport={{ once: true, margin: "-40px" }}
-        variants={{
-          hidden: { opacity: 0, y: 20 },
-          visible: (i) => ({
-            opacity: 1,
-            y: 0,
-            transition: { delay: Math.min(i * 0.015, 0.08), duration: 0.15, ease: "easeOut" },
-          }),
-        }}
-        className="shrink-0 w-37.5 sm:w-45"
-      >
+      <div className="shrink-0 w-37.5 sm:w-45">
         <div className="flex h-full flex-col overflow-hidden rounded-lg border border-border bg-card">
           <Link
             href={`/product/${product._id}`}
@@ -76,11 +61,13 @@ export default function NewArrivalsProductCard({ product, index }) {
             <div className="relative aspect-3/4 overflow-hidden bg-muted">
               <OptimizedImage
                 fill
-                sizes="(max-width: 640px) 50vw, (max-width: 1024px) 25vw, 20vw"
+                sizes="(max-width: 640px) 42vw, 180px"
                 src={product.thumbnail || product.images?.[0] || null}
                 alt={product.title}
                 className="object-cover transition-transform duration-300 hover:scale-105"
-                loading="lazy"
+                priority={isLcp}
+                fetchPriority={isLcp ? "high" : undefined}
+                loading={isLcp || index < 2 ? "eager" : "lazy"}
                 decoding="async"
               />
               {hasDiscount && (
@@ -127,7 +114,7 @@ export default function NewArrivalsProductCard({ product, index }) {
             </div>
           )}
         </div>
-      </m.div>
+      </div>
 
       {!isAdmin && (
         <OrderModal

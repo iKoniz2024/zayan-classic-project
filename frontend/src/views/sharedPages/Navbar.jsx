@@ -78,7 +78,7 @@ const Navbar = ({ initialCategories }) => {
             <div>
                 <div className="mx-auto flex h-14 sm:h-20 max-w-7xl items-center justify-between px-3 sm:px-4">
                     <Link href="/" className="flex items-center shrink-0">
-                        {mounted && logo && <OptimizedImage src={logo} alt={siteName} width={160} height={56} priority className="h-7 sm:h-14 w-auto object-contain dark:invert" />}
+                        {logo && <OptimizedImage src={logo} alt={siteName} width={160} height={56} loading="eager" className="h-7 sm:h-14 w-auto object-contain dark:invert" />}
                     </Link>
 
                     <div className="hidden flex-1 max-w-xl mx-6 lg:block">

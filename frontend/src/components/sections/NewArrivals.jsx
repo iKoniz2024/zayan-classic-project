@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useRef } from "react";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion } from "framer-motion";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { getNewArrivals } from "@/services/product.api";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -26,7 +25,7 @@ function NewArrivalsSkeleton() {
   );
 }
 
-export default function NewArrivals({ initialData }) {
+export default function NewArrivals({ initialData, hasHeroBanner = false }) {
   const scrollRef = useRef(null);
   const queryClient = useQueryClient();
 
@@ -58,13 +57,7 @@ export default function NewArrivals({ initialData }) {
   return (
     <section id="new-arrivals" className="bg-background py-6 sm:py-10">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          transition={{ duration: 0.5 }}
-          className="mb-4 flex items-center justify-between sm:mb-6"
-        >
+        <div className="mb-4 flex items-center justify-between sm:mb-6">
           <div className="flex items-center gap-4">
             <button
               onClick={() => scroll("left")}
@@ -88,7 +81,7 @@ export default function NewArrivals({ initialData }) {
           >
             SHOP MORE
           </Link>
-        </motion.div>
+        </div>
 
         {showSkeleton ? (
           <NewArrivalsSkeleton />
@@ -102,7 +95,7 @@ export default function NewArrivals({ initialData }) {
             className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-2 sm:gap-3 [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:h-0"
           >
             {products.map((product, i) => (
-              <NewArrivalsProductCard key={product._id} product={product} index={i} />
+              <NewArrivalsProductCard key={product._id} product={product} index={i} isLcp={!hasHeroBanner && i === 0} />
             ))}
           </div>
         )}
