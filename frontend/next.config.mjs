@@ -53,6 +53,8 @@ const imageOrigin = resolveImageOrigin(process.env.INTERNAL_IMAGE_ORIGIN, backen
 
 const nextConfig = {
   allowedDevOrigins: ['localhost', '127.0.0.1'],
+  basePath: '',
+  assetPrefix: '',
   reactStrictMode: true,
   ...(isVercel ? {} : { output: 'standalone' }),
   images: {

@@ -32,3 +32,28 @@ export function getApiUrl() {
 
   return clientUrl;
 }
+
+/**
+ * Returns the public browser-facing API URL even when called during SSR (e.g. generateMetadata).
+ * Never returns 127.0.0.1 or localhost in production.
+ */
+export function getPublicApiUrl() {
+  if (typeof window !== "undefined") {
+    return getApiUrl();
+  }
+
+  let publicUrl = (process.env.NEXT_PUBLIC_API_URL || "").trim();
+  if (!publicUrl || publicUrl.includes("localhost") || publicUrl.includes("127.0.0.1")) {
+    if (process.env.NODE_ENV === "production") {
+      const siteOrigin = (process.env.NEXT_PUBLIC_SITE_URL || "https://zayanclassic.com").trim().replace(/\/+$/, "");
+      return `${siteOrigin}/api`;
+    }
+    return "http://localhost:5000/api";
+  }
+
+  publicUrl = publicUrl.replace(/\/+$/, "");
+  if (!publicUrl.endsWith("/api")) {
+    publicUrl += "/api";
+  }
+  return publicUrl;
+}

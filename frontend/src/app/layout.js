@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
   display: "swap",
 });
 
-import { getApiUrl } from "@/utils/getApiUrl";
+import { getApiUrl, getPublicApiUrl } from "@/utils/getApiUrl";
 
 async function fetchPublicSettings() {
   try {
@@ -44,11 +44,11 @@ export async function generateMetadata() {
 
   const data = await fetchPublicSettings();
   if (data) {
-    const apiUrl = getApiUrl();
+    const publicApiUrl = getPublicApiUrl();
     defaultMetadata.icons = {
-      icon: `${apiUrl}/settings/logo`,
-      shortcut: `${apiUrl}/settings/logo`,
-      apple: `${apiUrl}/settings/logo`,
+      icon: `${publicApiUrl}/settings/logo`,
+      shortcut: `${publicApiUrl}/settings/logo`,
+      apple: `${publicApiUrl}/settings/logo`,
     };
     if (data?.siteName) {
       defaultMetadata.title = {
