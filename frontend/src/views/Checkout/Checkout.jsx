@@ -54,6 +54,7 @@ function CheckoutSkeleton() {
 
 import usePageTitle from "@/hooks/usePageTitle";
 import { trackMetaPixelEvent } from "@/utils/metaPixel";
+import { trackGa4BeginCheckout, trackGa4Purchase } from "@/utils/ga4";
 
 export default function Checkout({ children }) {
   const { siteName } = useSettings();
@@ -143,6 +144,7 @@ export default function Checkout({ children }) {
         content_ids: items.map((i) => String(i.productId || "")),
         num_items: Number(totalItems || 1),
       });
+      trackGa4BeginCheckout(items, total);
     }
   }, [checkoutCartKey, items, total, totalItems]);
 
@@ -170,6 +172,12 @@ export default function Checkout({ children }) {
         `order_${data.insertedId}`,
         { sendServer: false }
       );
+      trackGa4Purchase({
+        transactionId: data.insertedId,
+        value: total,
+        shipping,
+        items,
+      });
 
       if (cart?.isDirect) {
         clearDirectOrder();

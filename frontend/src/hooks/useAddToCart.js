@@ -6,6 +6,7 @@ import useCart from "./useCart";
 import { addToLocalCart, getLocalCartCount } from "../utils/localCart";
 
 import { trackMetaPixelEvent } from "../utils/metaPixel";
+import { trackGa4AddToCart } from "../utils/ga4";
 
 export function useAddToCart() {
   const { refetchCartCount } = useCart();
@@ -53,6 +54,7 @@ export function useAddToCart() {
         value: finalPrice * quantity,
         currency: "BDT",
       });
+      trackGa4AddToCart(product, { quantity, size, color });
     } catch {
       toast.error("Failed to add to cart");
     }

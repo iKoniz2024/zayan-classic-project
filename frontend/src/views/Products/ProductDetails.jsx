@@ -56,6 +56,7 @@ function ProductSkeleton() {
 
 import usePageTitle from "@/hooks/usePageTitle";
 import { trackMetaPixelEvent } from "@/utils/metaPixel";
+import { trackGa4ViewItem } from "@/utils/ga4";
 
 export default function ProductDetails({ initialProduct, initialRelatedProducts, id: propId }) {
   const { siteName } = useSettings();
@@ -150,6 +151,7 @@ export default function ProductDetails({ initialProduct, initialRelatedProducts,
         value: currentPrice,
         currency: "BDT",
       });
+      trackGa4ViewItem(product);
     }
   }, [id, product]);
 

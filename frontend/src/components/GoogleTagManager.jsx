@@ -1,15 +1,41 @@
 "use client";
 
+import { useEffect, useRef, useState, Suspense } from "react";
 import Script from "next/script";
+import { usePathname, useSearchParams } from "next/navigation";
 import useSettings from "@/hooks/useSettings";
+import { hasTrackingConsent } from "@/utils/metaPixel";
+import { trackGa4PageView } from "@/utils/ga4";
+
+function GtmPageViewTracker({ enabled }) {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const searchKey = searchParams?.toString() || "";
+  const lastTrackedPathRef = useRef("");
+
+  useEffect(() => {
+    if (!enabled) return;
+    const fullPath = searchKey ? `${pathname}?${searchKey}` : pathname;
+    if (lastTrackedPathRef.current === fullPath) return;
+    lastTrackedPathRef.current = fullPath;
+    trackGa4PageView({ pagePath: fullPath });
+  }, [enabled, pathname, searchKey]);
+
+  return null;
+}
 
 export default function GoogleTagManager() {
   const { gtmId } = useSettings();
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const cleanGtmId = (gtmId || "").trim();
+  const isValidGtmId = Boolean(cleanGtmId && /^GTM-[A-Z0-9]+$/i.test(cleanGtmId));
 
-  // Validates GTM ID format (e.g. GTM-XXXXXXX)
-  if (!cleanGtmId || !/^GTM-[A-Z0-9]+$/i.test(cleanGtmId)) {
+  if (!mounted || !isValidGtmId || !hasTrackingConsent()) {
     return null;
   }
 
@@ -28,6 +54,9 @@ export default function GoogleTagManager() {
           `,
         }}
       />
+      <Suspense fallback={null}>
+        <GtmPageViewTracker enabled={isValidGtmId} />
+      </Suspense>
       <noscript>
         <iframe
           src={`https://www.googletagmanager.com/ns.html?id=${cleanGtmId}`}

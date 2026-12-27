@@ -1,4 +1,4 @@
-import { getApiUrl } from "./getApiUrl";
+import { getApiUrl } from "./getApiUrl.js";
 
 const SERVER_RELAY_EVENTS = new Set(["PageView", "ViewContent", "AddToCart", "InitiateCheckout"]);
 
