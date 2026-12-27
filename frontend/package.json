@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build && node copy-static.js",
+    "build": "next build --webpack && node copy-static.js",
     "start": "next start",
     "lint": "eslint"
   },
