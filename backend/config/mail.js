@@ -34,7 +34,7 @@ const transportConfig = isGmail
 
 const transporter = nodemailer.createTransport(transportConfig);
 
-const sendMail = async ({ to, subject, html }) => {
+const sendMailStrict = async ({ to, subject, html }) => {
   try {
     const info = await transporter.sendMail({
       from: process.env.SMTP_FROM || process.env.SMTP_USER,
@@ -46,6 +46,14 @@ const sendMail = async ({ to, subject, html }) => {
     return info;
   } catch (error) {
     console.error("Failed to send email to:", to, "Error:", error.message);
+    throw error;
+  }
+};
+
+const sendMail = async (payload) => {
+  try {
+    return await sendMailStrict(payload);
+  } catch {
     return null;
   }
 };
@@ -57,13 +65,14 @@ const WORKER_POLL_MS = 15 * 1000;
 const DEDUPE_TTL_MS = 10 * 60 * 1000;
 const workerId = `mail-worker-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
 let isProcessing = false;
+let rerunRequested = false;
 let workerTimer = null;
 
 const sendMailWithTimeout = async (payload) => {
   let timer;
   try {
     return await Promise.race([
-      sendMail(payload),
+      sendMailStrict(payload),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(`SMTP send exceeded ${SMTP_SEND_TIMEOUT_MS}ms timeout`)), SMTP_SEND_TIMEOUT_MS);
         if (typeof timer.unref === "function") timer.unref();
@@ -106,7 +115,10 @@ const claimNextMailJob = async (db, customWorkerId = workerId) => {
 };
 
 const processMailQueue = async (dbOverride = null, customSendMail = sendMailWithTimeout, customWorkerId = workerId) => {
-  if (isProcessing) return 0;
+  if (isProcessing) {
+    rerunRequested = true;
+    return 0;
+  }
   const db = dbOverride || dbModule.getDB();
   if (!db) return 0;
 
@@ -115,75 +127,79 @@ const processMailQueue = async (dbOverride = null, customSendMail = sendMailWith
 
   try {
     const col = db.collection(EMAIL_JOBS_COLLECTION);
-    while (true) {
-      const job = await claimNextMailJob(db, customWorkerId);
-      if (!job) break;
-      processedCount++;
+    do {
+      rerunRequested = false;
+      while (true) {
+        const job = await claimNextMailJob(db, customWorkerId);
+        if (!job) break;
+        processedCount++;
 
-      let info = null;
-      let errMsg = "SMTP delivery failed";
-      try {
-        info = await customSendMail({ to: job.to, subject: job.subject, html: job.html });
-      } catch (err) {
-        errMsg = err.message || errMsg;
-      }
-
-      // Fencing filter: only update if this worker still owns the active lockToken
-      const fenceFilter = {
-        _id: job._id,
-        status: "processing",
-        lockedBy: customWorkerId,
-        lockToken: job.lockToken,
-      };
-
-      if (info) {
-        const upd = await col.updateOne(fenceFilter, {
-          $set: {
-            status: "sent",
-            sentAt: new Date(),
-            lockExpiresAt: null,
-            lockedBy: null,
-            lockToken: null,
-            lastError: null,
-            updatedAt: new Date(),
-          },
-        });
-        if (upd.matchedCount === 0) {
-          console.warn(`[Mail Queue Fencing] Stale worker ${customWorkerId} lost lock for job ${job._id}; skipping state update.`);
+        let info = null;
+        let errMsg = "SMTP delivery failed";
+        try {
+          info = await customSendMail({ to: job.to, subject: job.subject, html: job.html });
+        } catch (err) {
+          errMsg = err.message || errMsg;
         }
-      } else {
-        const nextAttempt = (job.attempts || 0) + 1;
-        if (nextAttempt <= (job.maxRetries ?? 3)) {
-          const delayMs = 2000 * Math.pow(3, job.attempts || 0);
-          console.warn(`[Mail Queue] Scheduling retry ${nextAttempt}/${job.maxRetries} for ${job.to} in ${delayMs}ms`);
-          await col.updateOne(fenceFilter, {
+
+        // Fencing filter: only update if this worker still owns the active lockToken
+        const fenceFilter = {
+          _id: job._id,
+          status: "processing",
+          lockedBy: customWorkerId,
+          lockToken: job.lockToken,
+        };
+
+        if (info) {
+          const upd = await col.updateOne(fenceFilter, {
             $set: {
-              status: "pending",
-              attempts: nextAttempt,
-              nextRunAt: new Date(Date.now() + delayMs),
+              status: "sent",
+              sentAt: new Date(),
               lockExpiresAt: null,
               lockedBy: null,
               lockToken: null,
-              lastError: errMsg,
+              lastError: null,
               updatedAt: new Date(),
             },
           });
+          if (upd.matchedCount === 0) {
+            console.warn(`[Mail Queue Fencing] Stale worker ${customWorkerId} lost lock for job ${job._id}; skipping state update.`);
+          }
         } else {
-          console.error(`[Mail Queue Failed Permanently] Job ${job._id} to ${job.to} | Subject: ${job.subject}`);
-          await col.updateOne(fenceFilter, {
-            $set: {
-              status: "failed",
-              attempts: nextAttempt,
-              lockExpiresAt: null,
-              lockedBy: null,
-              lockToken: null,
-              lastError: errMsg,
-              updatedAt: new Date(),
-            },
-          });
+          const nextAttempt = (job.attempts || 0) + 1;
+          const maxRetries = job.maxRetries ?? 3;
+          if (nextAttempt <= maxRetries) {
+            const delayMs = 2000 * Math.pow(3, job.attempts || 0);
+            console.warn(`[Mail Queue] Scheduling retry ${nextAttempt}/${maxRetries} for ${job.to} in ${delayMs}ms`);
+            await col.updateOne(fenceFilter, {
+              $set: {
+                status: "pending",
+                attempts: nextAttempt,
+                nextRunAt: new Date(Date.now() + delayMs),
+                lockExpiresAt: null,
+                lockedBy: null,
+                lockToken: null,
+                lastError: errMsg,
+                updatedAt: new Date(),
+              },
+            });
+          } else {
+            console.error(`[Mail Queue Failed Permanently] Job ${job._id} to ${job.to} | Subject: ${job.subject}`);
+            await col.updateOne(fenceFilter, {
+              $set: {
+                status: "failed",
+                attempts: nextAttempt,
+                lockExpiresAt: null,
+                lockedBy: null,
+                lockToken: null,
+                lastError: errMsg,
+                updatedAt: new Date(),
+              },
+            });
+          }
         }
       }
-    }
+    } while (rerunRequested);
   } catch (err) {
     console.error("[Mail Queue Worker Error]:", err.message);
   } finally {
@@ -213,18 +229,19 @@ const startMailWorker = (db) => {
  * PM2 restarts/crashes and are never lost silently.
  */
 const enqueueMail = async ({ to, subject, html, idempotencyKey = "", maxRetries = 3, dbOverride = null }) => {
-  if (!to || !subject || !html) {
+  const recipient = typeof to === "string" ? to.trim() : "";
+  if (!recipient || !subject || !html) {
     return { queued: false, reason: "invalid_payload" };
   }
 
   const db = dbOverride || dbModule.getDB();
   if (!db) {
-    console.error(`[Mail Queue Error] Database unavailable; cannot persist email to ${to}`);
+    console.error(`[Mail Queue Error] Database unavailable; cannot persist email to ${recipient}`);
     return { queued: false, reason: "db_unavailable" };
   }
 
   const col = db.collection(EMAIL_JOBS_COLLECTION);
-  const dedupeKey = idempotencyKey || `${to}::${subject}`;
+  const dedupeKey = idempotencyKey || `${recipient}::${subject}`;
   const dedupeSince = new Date(Date.now() - DEDUPE_TTL_MS);
 
   try {
@@ -243,7 +260,7 @@ const enqueueMail = async ({ to, subject, html, idempotencyKey = "", maxRetries 
     // concurrent inserts with the same key raise E11000 instead of creating duplicate jobs.
     const res = await col.insertOne({
       idempotencyKey: dedupeKey,
-      to,
+      to: recipient,
       subject,
       html,
       status: "pending",

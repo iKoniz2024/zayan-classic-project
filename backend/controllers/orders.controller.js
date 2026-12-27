@@ -997,7 +997,8 @@ const cancelOrder = async (req, res) => {
 };
 
 const sendInvoiceEmail = async (order, targetEmail = null) => {
-    const email = targetEmail || order.shippingAddress?.email || order.guestEmail || order.email;
+    const rawEmail = targetEmail || order.shippingAddress?.email || order.guestEmail || order.email;
+    const email = typeof rawEmail === "string" ? rawEmail.trim() : "";
     if (!email) {
         console.warn("No email address found for invoice on order:", order._id);
         return null;
@@ -1206,7 +1207,8 @@ const sendInvoice = async (req, res) => {
             return res.status(403).send({ message: "Forbidden" });
         }
 
-        const email = order.shippingAddress?.email || order.guestEmail || order.email;
+        const rawEmail = order.shippingAddress?.email || order.guestEmail || order.email;
+        const email = typeof rawEmail === "string" ? rawEmail.trim() : "";
         if (!email) {
             return res.status(400).send({ message: "No email address found for this order" });
         }
