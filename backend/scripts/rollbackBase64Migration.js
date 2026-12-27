@@ -16,15 +16,6 @@ const DEFAULT_MAP_PATH =
     ? path.join(os.tmpdir(), "zayan-base64-migration-map.json")
     : "/home/ubuntu/zayan-backups/base64-local-migration-map.json");
 
-const FORMAT_TO_MIME = {
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-  gif: "image/gif",
-  avif: "image/avif",
-};
-
 function resolveDocId(rawId) {
   if (typeof rawId === "string" && /^[a-fA-F0-9]{24}$/.test(rawId)) {
     return new ObjectId(rawId);
@@ -32,19 +23,33 @@ function resolveDocId(rawId) {
   return rawId;
 }
 
+function decodeBase64Checksum(dataUri) {
+  const m = typeof dataUri === "string" ? dataUri.trim().match(/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/) : null;
+  if (!m) return null;
+  const buf = Buffer.from(m[1], "base64");
+  return {
+    bytes: buf.length,
+    checksum: crypto.createHash("sha256").update(buf).digest("hex"),
+  };
+}
+
 async function runRollback({
   db,
   dryRun = true,
   mapPath = DEFAULT_MAP_PATH,
-  uploadsRoot = path.join(__dirname, "..", "uploads"),
 }) {
   if (!fs.existsSync(mapPath)) {
-    throw new Error(`Migration map not found at ${mapPath}`);
+    throw new Error(`Rollback journal not found at ${mapPath}`);
   }
 
-  const entries = JSON.parse(fs.readFileSync(mapPath, "utf8"));
+  let entries;
+  try {
+    entries = JSON.parse(fs.readFileSync(mapPath, "utf8"));
+  } catch (err) {
+    throw new Error(`Corrupt rollback journal at ${mapPath}: ${err.message}`);
+  }
   if (!Array.isArray(entries)) {
-    throw new Error("Invalid migration map format");
+    throw new Error(`Corrupt rollback journal at ${mapPath}: expected JSON array`);
   }
 
   const report = {
@@ -52,31 +57,27 @@ async function runRollback({
     totalMapped: entries.length,
     restored: 0,
     alreadyRestoredOrChanged: 0,
-    missingOrChecksumMismatch: 0,
+    invalidJournalEntries: 0,
     errors: [],
   };
 
   for (const entry of entries) {
-    const { collection, docId, fieldPath, checksum, bytes, format, newUrl } = entry;
-    if (!collection || !docId || !fieldPath || !checksum || !newUrl) {
-      report.missingOrChecksumMismatch++;
-      report.errors.push(`Incomplete map entry for ${collection}:${docId}.${fieldPath}`);
+    if (entry.status === "cas_conflict" || entry.status === "conflict") {
+      report.alreadyRestoredOrChanged++;
       continue;
     }
 
-    const rel = newUrl.replace(/^\/uploads\//, "");
-    const diskPath = path.resolve(uploadsRoot, rel);
-    if (!diskPath.startsWith(path.resolve(uploadsRoot) + path.sep) || !fs.existsSync(diskPath)) {
-      report.missingOrChecksumMismatch++;
-      report.errors.push(`Missing local file for rollback: ${diskPath}`);
+    const { collection, docId, fieldPath, checksum, bytes, newUrl, originalBase64 } = entry;
+    if (!collection || !docId || !fieldPath || !checksum || !newUrl || !originalBase64) {
+      report.invalidJournalEntries++;
+      report.errors.push(`Incomplete journal entry for ${collection}:${docId}.${fieldPath}`);
       continue;
     }
 
-    const buf = fs.readFileSync(diskPath);
-    const actualHash = crypto.createHash("sha256").update(buf).digest("hex");
-    if (buf.length !== bytes || actualHash !== checksum) {
-      report.missingOrChecksumMismatch++;
-      report.errors.push(`Checksum/size mismatch on ${diskPath}`);
+    const decoded = decodeBase64Checksum(originalBase64);
+    if (!decoded || decoded.bytes !== bytes || decoded.checksum !== checksum) {
+      report.invalidJournalEntries++;
+      report.errors.push(`Journal originalBase64 checksum mismatch for ${collection}:${docId}.${fieldPath}`);
       continue;
     }
 
@@ -93,11 +94,10 @@ async function runRollback({
       continue;
     }
 
-    const mime = FORMAT_TO_MIME[String(format || "").toLowerCase()] || "image/jpeg";
-    const dataUri = `data:${mime};base64,${buf.toString("base64")}`;
+    // Compare-and-set restore: only overwrite if field still holds migrated newUrl
     const casRes = await col.updateOne(
       { _id: idFilter, [fieldPath]: newUrl },
-      { $set: { [fieldPath]: dataUri } }
+      { $set: { [fieldPath]: originalBase64 } }
     );
     if (casRes && casRes.matchedCount === 1) {
       report.restored++;
@@ -134,7 +134,7 @@ if (require.main === module) {
       const db = client.db("zayanClassicShop");
       const result = await runRollback({ db, dryRun });
       console.log(JSON.stringify(result, null, 2));
-      if (result.missingOrChecksumMismatch > 0) process.exitCode = 1;
+      if (result.invalidJournalEntries > 0) process.exitCode = 1;
     } finally {
       await client.close();
     }

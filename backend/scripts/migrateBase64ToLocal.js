@@ -1,8 +1,9 @@
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 const crypto = require("crypto");
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
-const { MongoClient, ServerApiVersion } = require("mongodb");
+const { MongoClient, ObjectId, ServerApiVersion } = require("mongodb");
 const dns = require("dns");
 const { saveBase64ImageToDisk } = require("../utils/imageStorage");
 
@@ -10,12 +11,12 @@ try {
   dns.setServers(["8.8.8.8", "8.8.4.4"]);
 } catch {}
 
-const os = require("os");
 const DEFAULT_MAP_PATH =
   process.env.MIGRATION_MAP_PATH ||
   (process.platform === "win32"
     ? path.join(os.tmpdir(), "zayan-base64-migration-map.json")
     : "/home/ubuntu/zayan-backups/base64-local-migration-map.json");
+
 const ALLOWED_FORMATS = new Set(["jpeg", "jpg", "png", "webp", "gif", "avif"]);
 
 function loadSharp() {
@@ -54,9 +55,72 @@ function verifyDiskFileChecksum(urlPath, uploadsRoot, expectedChecksum, expected
   return diskHash === expectedChecksum;
 }
 
+function atomicWriteJournal(mapPath, entries) {
+  const dirPath = path.dirname(mapPath);
+  fs.mkdirSync(dirPath, { recursive: true });
+  const tmpMap = `${mapPath}.tmp.${process.pid}`;
+  const fd = fs.openSync(tmpMap, "w");
+  try {
+    fs.writeFileSync(fd, JSON.stringify(entries, null, 2), "utf8");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpMap, mapPath);
+
+  // Fsync parent directory so the rename is metadata-durable on Linux/POSIX
+  let dirFd = null;
+  try {
+    dirFd = fs.openSync(dirPath, "r");
+    fs.fsyncSync(dirFd);
+  } catch (err) {
+    const winUnsupported =
+      process.platform === "win32" &&
+      err &&
+      (err.code === "EPERM" || err.code === "EISDIR" || err.code === "EINVAL" || err.code === "EBADF");
+    if (!winUnsupported) {
+      throw err;
+    }
+  } finally {
+    if (dirFd !== null) {
+      fs.closeSync(dirFd);
+    }
+  }
+}
+
+function loadAndValidateJournal(mapPath, { initJournal = false } = {}) {
+  if (!fs.existsSync(mapPath)) {
+    if (!initJournal) {
+      throw new Error(`Rollback journal not found at ${mapPath}. Run with --init-journal first.`);
+    }
+    atomicWriteJournal(mapPath, []);
+    return [];
+  }
+  const raw = fs.readFileSync(mapPath, "utf8");
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) {
+    throw new Error(`Corrupt rollback journal at ${mapPath}: expected JSON array`);
+  }
+  return parsed;
+}
+
+function resolveDocId(rawId) {
+  if (typeof rawId === "string" && /^[a-fA-F0-9]{24}$/.test(rawId)) {
+    return new ObjectId(rawId);
+  }
+  return rawId;
+}
+
+function getByDotPath(obj, dotPath) {
+  return String(dotPath)
+    .split(".")
+    .reduce((cur, k) => (cur == null ? undefined : cur[k]), obj);
+}
+
 async function runMigration({
   db,
   dryRun = true,
+  initJournal = false,
   mapPath = DEFAULT_MAP_PATH,
   uploadsRoot = path.join(__dirname, "..", "uploads"),
   writer = saveBase64ImageToDisk,
@@ -67,6 +131,7 @@ async function runMigration({
     dryRun,
     base64Found: 0,
     migrated: 0,
+    reconciled: 0,
     casConflicts: 0,
     alreadyLocalOrExternal: 0,
     failed: 0,
@@ -74,14 +139,67 @@ async function runMigration({
     errors: [],
   };
 
+  // Fail closed upfront if journal is missing (without --init-journal), corrupt, or unwritable
   let existingMap = [];
-  if (!dryRun && fs.existsSync(mapPath)) {
-    try {
-      existingMap = JSON.parse(fs.readFileSync(mapPath, "utf8"));
-      if (!Array.isArray(existingMap)) existingMap = [];
-    } catch {
-      existingMap = [];
+  if (!dryRun) {
+    existingMap = loadAndValidateJournal(mapPath, { initJournal });
+    atomicWriteJournal(mapPath, existingMap);
+
+    // Reconcile any interrupted pending_db entries before scanning collections
+    for (let i = 0; i < existingMap.length; i++) {
+      const entry = existingMap[i];
+      if (!entry || entry.status !== "pending_db") continue;
+
+      const col = db.collection(entry.collection);
+      const doc = await col.findOne(
+        { _id: resolveDocId(entry.docId) },
+        { projection: { [entry.fieldPath]: 1 } }
+      );
+      const currentVal = getByDotPath(doc, entry.fieldPath);
+
+      if (currentVal === entry.newUrl) {
+        existingMap[i] = { ...entry, status: "migrated", reconciledAt: new Date().toISOString() };
+        atomicWriteJournal(mapPath, existingMap);
+        report.reconciled++;
+      } else if (
+        currentVal === entry.originalBase64 &&
+        verifyDiskFileChecksum(entry.newUrl, uploadsRoot, entry.checksum, entry.bytes)
+      ) {
+        const casRes = await col.updateOne(
+          { _id: resolveDocId(entry.docId), [entry.fieldPath]: entry.originalBase64 },
+          { $set: { [entry.fieldPath]: entry.newUrl } }
+        );
+        if (casRes && casRes.matchedCount === 1) {
+          existingMap[i] = { ...entry, status: "migrated", reconciledAt: new Date().toISOString() };
+          report.migrated++;
+          report.reconciled++;
+        } else {
+          existingMap[i] = { ...entry, status: "conflict", reconciledAt: new Date().toISOString() };
+          report.casConflicts++;
+        }
+        atomicWriteJournal(mapPath, existingMap);
+      } else {
+        existingMap[i] = { ...entry, status: "conflict", reconciledAt: new Date().toISOString() };
+        report.casConflicts++;
+        atomicWriteJournal(mapPath, existingMap);
+      }
     }
+  }
+
+  function upsertJournalEntry(entry) {
+    const idx = existingMap.findIndex(
+      (e) =>
+        e.collection === entry.collection &&
+        e.docId === entry.docId &&
+        e.fieldPath === entry.fieldPath &&
+        e.newUrl === entry.newUrl
+    );
+    if (idx >= 0) {
+      existingMap[idx] = entry;
+    } else {
+      existingMap.push(entry);
+    }
+    atomicWriteJournal(mapPath, existingMap);
   }
 
   async function migrateScalarField(col, docId, collectionName, fieldPath, val, folder) {
@@ -128,6 +246,21 @@ async function runMigration({
 
     report.verifiedOnDisk++;
 
+    // Persist rollback journal entry (with exact originalBase64) BEFORE updating MongoDB
+    const journalEntry = {
+      collection: collectionName,
+      docId: String(docId),
+      fieldPath,
+      checksum,
+      bytes: buf.length,
+      format: fmt,
+      newUrl,
+      originalBase64: val,
+      status: "pending_db",
+      migratedAt: new Date().toISOString(),
+    };
+    upsertJournalEntry(journalEntry);
+
     // Compare-and-set update against the exact original Base64 value
     const casRes = await col.updateOne(
       { _id: docId, [fieldPath]: val },
@@ -136,80 +269,66 @@ async function runMigration({
 
     if (!casRes || casRes.matchedCount !== 1) {
       report.casConflicts++;
+      upsertJournalEntry({ ...journalEntry, status: "cas_conflict" });
       return;
     }
 
     report.migrated++;
-    existingMap.push({
-      collection: collectionName,
-      docId: String(docId),
-      fieldPath,
-      checksum,
-      bytes: buf.length,
-      format: fmt,
-      newUrl,
-      migratedAt: new Date().toISOString(),
-    });
+    upsertJournalEntry({ ...journalEntry, status: "migrated" });
   }
 
-  const flushMap = () => {
-    if (dryRun || existingMap.length === 0) return;
-    fs.mkdirSync(path.dirname(mapPath), { recursive: true });
-    const tmpMap = `${mapPath}.tmp`;
-    fs.writeFileSync(tmpMap, JSON.stringify(existingMap, null, 2));
-    fs.renameSync(tmpMap, mapPath);
-  };
-
-  // 1. Products (cursor-streamed + incremental map flush)
-  const productsCol = db.collection("products");
-  for await (const prod of productsCol.find({})) {
-    const beforeCount = existingMap.length;
-    await migrateScalarField(productsCol, prod._id, "products", "thumbnail", prod.thumbnail, "products");
-    await migrateScalarField(productsCol, prod._id, "products", "sizeChart", prod.sizeChart, "products");
-    if (Array.isArray(prod.images)) {
-      for (let i = 0; i < prod.images.length; i++) {
-        await migrateScalarField(productsCol, prod._id, "products", `images.${i}`, prod.images[i], "products");
-      }
-    }
-    if (Array.isArray(prod.colors)) {
-      for (let i = 0; i < prod.colors.length; i++) {
-        if (prod.colors[i] && typeof prod.colors[i] === "object") {
-          await migrateScalarField(productsCol, prod._id, "products", `colors.${i}.image`, prod.colors[i].image, "products");
+  const collections = [
+    {
+      name: "products",
+      handler: async (col, prod) => {
+        await migrateScalarField(col, prod._id, "products", "thumbnail", prod.thumbnail, "products");
+        await migrateScalarField(col, prod._id, "products", "sizeChart", prod.sizeChart, "products");
+        if (Array.isArray(prod.images)) {
+          for (let i = 0; i < prod.images.length; i++) {
+            await migrateScalarField(col, prod._id, "products", `images.${i}`, prod.images[i], "products");
+          }
         }
-      }
-    }
-    if (existingMap.length > beforeCount) flushMap();
-  }
-
-  // 2. Categories
-  const categoriesCol = db.collection("categories");
-  for await (const cat of categoriesCol.find({})) {
-    const beforeCount = existingMap.length;
-    await migrateScalarField(categoriesCol, cat._id, "categories", "image", cat.image, "categories");
-    if (Array.isArray(cat.children)) {
-      for (let i = 0; i < cat.children.length; i++) {
-        if (cat.children[i] && typeof cat.children[i] === "object") {
-          await migrateScalarField(categoriesCol, cat._id, "categories", `children.${i}.image`, cat.children[i].image, "categories");
+        if (Array.isArray(prod.colors)) {
+          for (let i = 0; i < prod.colors.length; i++) {
+            if (prod.colors[i] && typeof prod.colors[i] === "object") {
+              await migrateScalarField(col, prod._id, "products", `colors.${i}.image`, prod.colors[i].image, "products");
+            }
+          }
         }
-      }
+      },
+    },
+    {
+      name: "categories",
+      handler: async (col, cat) => {
+        await migrateScalarField(col, cat._id, "categories", "image", cat.image, "categories");
+        if (Array.isArray(cat.children)) {
+          for (let i = 0; i < cat.children.length; i++) {
+            if (cat.children[i] && typeof cat.children[i] === "object") {
+              await migrateScalarField(col, cat._id, "categories", `children.${i}.image`, cat.children[i].image, "categories");
+            }
+          }
+        }
+      },
+    },
+    {
+      name: "banners",
+      handler: async (col, b) => {
+        await migrateScalarField(col, b._id, "banners", "image", b.image, "banners");
+      },
+    },
+    {
+      name: "settings",
+      handler: async (col, s) => {
+        await migrateScalarField(col, s._id, "settings", "logo", s.logo, "settings");
+      },
+    },
+  ];
+
+  for (const { name, handler } of collections) {
+    const col = db.collection(name);
+    for await (const doc of col.find({})) {
+      await handler(col, doc);
     }
-    if (existingMap.length > beforeCount) flushMap();
-  }
-
-  // 3. Banners
-  const bannersCol = db.collection("banners");
-  for await (const b of bannersCol.find({})) {
-    const beforeCount = existingMap.length;
-    await migrateScalarField(bannersCol, b._id, "banners", "image", b.image, "banners");
-    if (existingMap.length > beforeCount) flushMap();
-  }
-
-  // 4. Settings
-  const settingsCol = db.collection("settings");
-  for await (const s of settingsCol.find({})) {
-    const beforeCount = existingMap.length;
-    await migrateScalarField(settingsCol, s._id, "settings", "logo", s.logo, "settings");
-    if (existingMap.length > beforeCount) flushMap();
   }
 
   return report;
@@ -217,7 +336,14 @@ async function runMigration({
 
 if (require.main === module) {
   const execute = process.argv.includes("--execute");
-  const dryRun = process.argv.includes("--dry-run") || !execute;
+  const initJournal = process.argv.includes("--init-journal");
+  const dryRun = !execute && !initJournal ? true : process.argv.includes("--dry-run") || !execute;
+
+  if (initJournal && !execute) {
+    loadAndValidateJournal(DEFAULT_MAP_PATH, { initJournal: true });
+    console.log(JSON.stringify({ initialized: true, mapPath: DEFAULT_MAP_PATH }, null, 2));
+    process.exit(0);
+  }
 
   if (!dryRun && !process.argv.includes("--confirm-atlas-backup")) {
     console.error("ERROR: --execute requires --confirm-atlas-backup after verifying a recent MongoDB Atlas snapshot.");
@@ -238,7 +364,7 @@ if (require.main === module) {
     await client.connect();
     try {
       const db = client.db("zayanClassicShop");
-      const result = await runMigration({ db, dryRun });
+      const result = await runMigration({ db, dryRun, initJournal });
       console.log(JSON.stringify(result, null, 2));
       if (result.failed > 0) process.exitCode = 1;
     } finally {
@@ -250,4 +376,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runMigration, verifyDiskFileChecksum, isBase64Image };
+module.exports = { runMigration, verifyDiskFileChecksum, isBase64Image, loadAndValidateJournal };
