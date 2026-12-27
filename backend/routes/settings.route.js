@@ -4,6 +4,7 @@ const {
   getSettings,
   updateSettings,
   getSettingsLogo,
+  testMetaCapi,
 } = require("../controllers/settings.controller");
 
 const validate = require("../middlewares/validate");
@@ -26,6 +27,13 @@ router.patch(
   verifyAdmin,
   validate(updateSettingsSchema),
   updateSettings
+);
+
+router.post(
+  "/test-capi",
+  verifyToken,
+  verifyAdmin,
+  testMetaCapi
 );
 
 module.exports = router;

@@ -5,6 +5,8 @@ const metaPixelSchema = z.object({
   pixelId: z.string().trim().regex(/^[0-9]*$/, "Pixel ID must contain numbers only").optional().default(""),
   accessToken: z.string().trim().optional().default(""),
   testEventCode: z.string().trim().optional().default(""),
+  clearAccessToken: z.boolean().optional(),
+  clearTestEventCode: z.boolean().optional(),
 });
 
 const updateSettingsSchema = z.object({
@@ -21,6 +23,8 @@ const updateSettingsSchema = z.object({
   metaPixelId: z.string().trim().regex(/^[0-9,\s]*$/, "Meta Pixel ID must contain numbers and commas only").optional().default(""),
   metaAccessToken: z.string().trim().optional().default(""),
   metaTestEventCode: z.string().trim().optional().default(""),
+  clearMetaAccessToken: z.boolean().optional(),
+  clearMetaTestEventCode: z.boolean().optional(),
   metaPixels: z.array(metaPixelSchema).optional().default([]),
   gtmId: z.string().trim().optional().default(""),
 }).passthrough();

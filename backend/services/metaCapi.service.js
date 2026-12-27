@@ -221,6 +221,81 @@ const sendPurchaseEvent = async (order, req) => {
   );
 };
 
+/**
+ * Admin-triggered diagnostic test event for Meta Conversions API.
+ * Uses saved credentials from MongoDB and never exposes access tokens.
+ */
+const sendTestMetaEvent = async ({ pixelId = "", testEventCode = "" } = {}, req = {}) => {
+  let pixelConfigs = await getPixelConfigs();
+  const targetPid = typeof pixelId === "string" ? pixelId.trim() : "";
+  if (targetPid) {
+    pixelConfigs = pixelConfigs.filter((c) => c.pixelId === targetPid);
+  }
+  if (pixelConfigs.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      message: targetPid
+        ? `Pixel ${targetPid} has no saved CAPI Access Token. Save your Pixel ID and Access Token first.`
+        : "No Meta Pixel with a saved CAPI Access Token found. Save your Pixel ID and Access Token first.",
+      results: [],
+    };
+  }
+
+  const eventId = `test_capi_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const eventTime = Math.floor(Date.now() / 1000);
+  const overrideTestCode = typeof testEventCode === "string" ? testEventCode.trim() : "";
+  const userIp = req.ip || req.socket?.remoteAddress || "";
+  const userAgent = req.headers?.["user-agent"] || "ZayanClassic-AdminTest/1.0";
+  const sourceUrl = req.headers?.referer || req.headers?.origin || "https://zayanclassic.com";
+
+  const results = await Promise.all(
+    pixelConfigs.map(async (config) => {
+      const effectiveTestCode = overrideTestCode || config.testEventCode || "";
+      const payload = {
+        data: [
+          {
+            event_name: "PageView",
+            event_time: eventTime,
+            event_id: eventId,
+            action_source: "website",
+            event_source_url: sourceUrl,
+            user_data: {
+              ...(userIp ? { client_ip_address: userIp } : {}),
+              ...(userAgent ? { client_user_agent: userAgent } : {}),
+            },
+          },
+        ],
+        ...(effectiveTestCode ? { test_event_code: effectiveTestCode } : {}),
+        access_token: config.accessToken,
+      };
+      const metaUrl = `https://graph.facebook.com/v19.0/${config.pixelId}/events`;
+      const dispatchRes = await dispatchToMetaWithRetry(metaUrl, payload, config.pixelId, "PageView(Test)");
+      return {
+        pixelId: config.pixelId,
+        ok: Boolean(dispatchRes.ok),
+        ...(dispatchRes.eventsReceived !== undefined ? { eventsReceived: dispatchRes.eventsReceived } : {}),
+        ...(dispatchRes.status !== undefined ? { status: dispatchRes.status } : {}),
+        ...(dispatchRes.error ? { error: dispatchRes.error } : {}),
+      };
+    })
+  );
+
+  const allOk = results.every((r) => r.ok);
+  const anyOk = results.some((r) => r.ok);
+  return {
+    ok: allOk,
+    partial: !allOk && anyOk,
+    eventId,
+    message: allOk
+      ? `Test event sent successfully (${results.length} pixel${results.length > 1 ? "s" : ""}).`
+      : anyOk
+      ? "Some pixels succeeded and some failed."
+      : results[0]?.error || "Meta CAPI test event failed.",
+    results,
+  };
+};
+
 module.exports = {
   ALLOWED_CLIENT_CAPI_EVENTS,
   normalizePhone,
@@ -228,4 +303,5 @@ module.exports = {
   hashPhone,
   sendMetaEvent,
   sendPurchaseEvent,
+  sendTestMetaEvent,
 };

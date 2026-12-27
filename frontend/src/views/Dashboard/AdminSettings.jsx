@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { Settings, Upload, Camera, Loader2, X, Plus, Trash2 } from "lucide-react";
-import { getSettings, updateSettings } from "@/services/settings.api";
+import { getAdminSettings, updateSettings, testMetaCapi } from "@/services/settings.api";
 import { Button } from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import { Helmet } from "react-helmet-async";
@@ -18,8 +18,8 @@ export default function AdminSettings({ children }) {
   const { siteName: settingsName } = useSettings();
   const queryClient = useQueryClient();
   const { isLoading, data } = useQuery({
-    queryKey: ["settings"],
-    queryFn: getSettings,
+    queryKey: ["adminSettings"],
+    queryFn: getAdminSettings,
   });
 
   const [siteName, setSiteName] = useState("");
@@ -70,8 +70,12 @@ export default function AdminSettings({ children }) {
           data.metaPixels.map((p) => ({
             name: p.name || "",
             pixelId: p.pixelId || "",
-            accessToken: p.accessToken || "",
+            accessToken: "",
             testEventCode: p.testEventCode || "",
+            hasAccessToken: Boolean(p.hasAccessToken),
+            accessTokenMasked: p.accessTokenMasked || "",
+            clearAccessToken: false,
+            clearTestEventCode: false,
           }))
         );
       } else if (data.metaPixelId) {
@@ -79,8 +83,12 @@ export default function AdminSettings({ children }) {
           data.metaPixelId.split(",").map((id, idx) => ({
             name: `Pixel ${idx + 1}`,
             pixelId: id.trim(),
-            accessToken: data.metaAccessToken || "",
+            accessToken: "",
             testEventCode: data.metaTestEventCode || "",
+            hasAccessToken: Boolean(data.hasMetaAccessToken),
+            accessTokenMasked: data.metaAccessTokenMasked || "",
+            clearAccessToken: false,
+            clearTestEventCode: false,
           }))
         );
       } else {
@@ -91,12 +99,54 @@ export default function AdminSettings({ children }) {
   }, [data, isPixelsLoaded]);
 
   const handleAddPixel = () => {
-    setMetaPixelsList((prev) => [...prev, { name: "", pixelId: "", accessToken: "", testEventCode: "" }]);
+    setMetaPixelsList((prev) => [
+      ...prev,
+      {
+        name: "",
+        pixelId: "",
+        accessToken: "",
+        testEventCode: "",
+        hasAccessToken: false,
+        accessTokenMasked: "",
+        clearAccessToken: false,
+        clearTestEventCode: false,
+      },
+    ]);
   };
 
   const handlePixelChange = (index, field, value) => {
     setMetaPixelsList((prev) =>
-      prev.map((item, idx) => (idx === index ? { ...item, [field]: value } : item))
+      prev.map((item, idx) => {
+        if (idx !== index) return item;
+        const next = { ...item, [field]: value };
+        if (field === "accessToken" && String(value).trim()) {
+          next.clearAccessToken = false;
+        }
+        if (field === "testEventCode" && String(value).trim()) {
+          next.clearTestEventCode = false;
+        }
+        return next;
+      })
+    );
+  };
+
+  const handleClearPixelToken = (index) => {
+    setMetaPixelsList((prev) =>
+      prev.map((item, idx) =>
+        idx === index
+          ? { ...item, accessToken: "", hasAccessToken: false, accessTokenMasked: "", clearAccessToken: true }
+          : item
+      )
+    );
+  };
+
+  const handleClearPixelTestCode = (index) => {
+    setMetaPixelsList((prev) =>
+      prev.map((item, idx) =>
+        idx === index
+          ? { ...item, testEventCode: "", clearTestEventCode: true }
+          : item
+      )
     );
   };
 
@@ -114,7 +164,8 @@ export default function AdminSettings({ children }) {
     onSuccess: (res) => {
       toast.success("Settings updated successfully");
       const updatedData = res?.data || res;
-      queryClient.setQueryData(["settings"], updatedData);
+      queryClient.setQueryData(["adminSettings"], updatedData);
+      queryClient.invalidateQueries({ queryKey: ["adminSettings"] });
       queryClient.invalidateQueries({ queryKey: ["settings"] });
       setSiteNameEdited(false);
       setEmailEdited(false);
@@ -129,7 +180,18 @@ export default function AdminSettings({ children }) {
         setGtmId(updatedData.gtmId);
       }
       if (Array.isArray(updatedData?.metaPixels)) {
-        setMetaPixelsList(updatedData.metaPixels);
+        setMetaPixelsList(
+          updatedData.metaPixels.map((p) => ({
+            name: p.name || "",
+            pixelId: p.pixelId || "",
+            accessToken: "",
+            testEventCode: p.testEventCode || "",
+            hasAccessToken: Boolean(p.hasAccessToken),
+            accessTokenMasked: p.accessTokenMasked || "",
+            clearAccessToken: false,
+            clearTestEventCode: false,
+          }))
+        );
       }
       if (res?.data?.logo || res?.logo) {
         setLogoPreview(res?.data?.logo || res?.logo);
@@ -138,6 +200,20 @@ export default function AdminSettings({ children }) {
     },
     onError: (err) => {
       toast.error(err?.response?.data?.message || "Failed to update settings");
+    },
+  });
+
+  const testCapiMutation = useMutation({
+    mutationFn: testMetaCapi,
+    onSuccess: (res) => {
+      if (res?.ok) {
+        toast.success(res.message || "Meta CAPI test event sent successfully!");
+      } else {
+        toast.error(res?.message || "Meta CAPI test event failed");
+      }
+    },
+    onError: (err) => {
+      toast.error(err?.response?.data?.message || "Failed to run Meta CAPI test");
     },
   });
 
@@ -185,6 +261,8 @@ export default function AdminSettings({ children }) {
       pixelId: item.pixelId ? item.pixelId.trim() : "",
       accessToken: item.accessToken ? item.accessToken.trim() : "",
       testEventCode: item.testEventCode ? item.testEventCode.trim() : "",
+      clearAccessToken: Boolean(item.clearAccessToken),
+      clearTestEventCode: Boolean(item.clearTestEventCode),
     }));
 
     const legacyPixelIdStr = validPixels
@@ -209,6 +287,8 @@ export default function AdminSettings({ children }) {
       metaPixelId: legacyPixelIdStr,
       metaAccessToken: primaryAccessToken,
       metaTestEventCode: primaryTestCode,
+      clearMetaAccessToken: validPixels.length > 0 && validPixels.every((p) => p.clearAccessToken),
+      clearMetaTestEventCode: validPixels.length > 0 && validPixels.every((p) => p.clearTestEventCode),
       metaPixels: validPixels,
       gtmId: gtmId.trim(),
     });
@@ -423,15 +503,52 @@ export default function AdminSettings({ children }) {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="sm:col-span-2">
-                      <label className="mb-1 block text-xs font-medium text-muted-foreground">CAPI Access Token (Server-Side Tracking)</label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-muted-foreground">
+                          CAPI Access Token (Server-Side Tracking)
+                        </label>
+                        {pixel.hasAccessToken && (
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                              Saved: {pixel.accessTokenMasked || "••••••••"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleClearPixelToken(index)}
+                              className="text-destructive hover:underline"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
+                      </div>
                       <Input
+                        type="password"
+                        autoComplete="new-password"
                         value={pixel.accessToken || ""}
                         onChange={(e) => handlePixelChange(index, "accessToken", e.target.value)}
-                        placeholder="e.g. EAA19QSSR708..."
+                        placeholder={
+                          pixel.hasAccessToken
+                            ? "Saved (leave blank to keep, or paste new token)"
+                            : "e.g. EAA19QSSR708..."
+                        }
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-muted-foreground">Test Event Code (Optional)</label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-muted-foreground">
+                          Test Event Code (Optional)
+                        </label>
+                        {pixel.testEventCode && (
+                          <button
+                            type="button"
+                            onClick={() => handleClearPixelTestCode(index)}
+                            className="text-[11px] text-destructive hover:underline"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
                       <Input
                         value={pixel.testEventCode || ""}
                         onChange={(e) => handlePixelChange(index, "testEventCode", e.target.value)}
@@ -439,6 +556,34 @@ export default function AdminSettings({ children }) {
                       />
                     </div>
                   </div>
+                  {pixel.pixelId && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-muted-foreground">
+                        Save settings before testing newly entered tokens.
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={testCapiMutation.isPending || !pixel.hasAccessToken}
+                        onClick={() =>
+                          testCapiMutation.mutate({
+                            pixelId: pixel.pixelId,
+                            testEventCode: pixel.testEventCode || "",
+                          })
+                        }
+                      >
+                        {testCapiMutation.isPending ? (
+                          <>
+                            <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                            Testing CAPI...
+                          </>
+                        ) : (
+                          "Test CAPI Event"
+                        )}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
