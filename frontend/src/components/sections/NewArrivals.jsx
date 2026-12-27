@@ -33,9 +33,9 @@ export default function NewArrivals({ initialData, hasHeroBanner = false }) {
     queryKey: ["new-arrivals"],
     queryFn: getNewArrivals,
     initialData: () => {
-      if (initialData?.products?.length > 0) return initialData;
+      if (initialData && Array.isArray(initialData.products)) return initialData;
       const cached = queryClient.getQueryData(["new-arrivals"]);
-      if (cached?.products?.length > 0) return cached;
+      if (cached && Array.isArray(cached.products)) return cached;
       return undefined;
     },
     staleTime: 5 * 60 * 1000,

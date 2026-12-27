@@ -1,7 +1,6 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { m } from "framer-motion";
 import { getBestSellingProducts } from "@/services/product.api";
 import { Skeleton } from "@/components/ui/skeleton";
 import ProductCard from "./ProductCard";
@@ -33,9 +32,9 @@ export default function BestSellingProducts({ initialData }) {
     queryKey: ["best-selling-products"],
     queryFn: getBestSellingProducts,
     initialData: () => {
-      if (initialData?.products?.length > 0) return initialData;
+      if (initialData && Array.isArray(initialData.products)) return initialData;
       const cached = queryClient.getQueryData(["best-selling-products"]);
-      if (cached?.products?.length > 0) return cached;
+      if (cached && Array.isArray(cached.products)) return cached;
       return undefined;
     },
     staleTime: 5 * 60 * 1000,
@@ -47,20 +46,14 @@ export default function BestSellingProducts({ initialData }) {
   return (
     <section id="best-selling" className="bg-background pb-16 pt-6 sm:pb-20 sm:pt-8">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <m.div
-          initial={{ opacity: 0, y: 16 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          transition={{ duration: 0.5 }}
-          className="mb-10 text-center sm:mb-12"
-        >
+        <div className="mb-10 text-center sm:mb-12">
           <h2 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
             Best Selling Products
           </h2>
           <p className="mx-auto mt-3 max-w-lg text-sm text-muted-foreground sm:text-base">
             Our most popular products loved by customers.
           </p>
-        </m.div>
+        </div>
 
         {showSkeleton ? (
           <BestSellingSkeleton />

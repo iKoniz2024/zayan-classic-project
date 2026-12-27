@@ -30,9 +30,9 @@ export default function Categories({ initialData }) {
     queryKey: ["categories-with-counts"],
     queryFn: getCategoriesWithCounts,
     initialData: () => {
-      if (Array.isArray(initialData) && initialData.length > 0) return initialData;
+      if (Array.isArray(initialData)) return initialData;
       const cached = queryClient.getQueryData(["categories-with-counts"]);
-      if (Array.isArray(cached) && cached.length > 0) return cached;
+      if (Array.isArray(cached)) return cached;
       return undefined;
     },
     staleTime: 5 * 60 * 1000,

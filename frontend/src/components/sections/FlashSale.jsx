@@ -36,9 +36,9 @@ export default function FlashSale({ initialData }) {
     queryKey: ["flash-sale"],
     queryFn: getFlashSaleProducts,
     initialData: () => {
-      if (initialData?.products?.length > 0) return initialData;
+      if (initialData && Array.isArray(initialData.products)) return initialData;
       const cached = queryClient.getQueryData(["flash-sale"]);
-      if (cached?.products?.length > 0) return cached;
+      if (cached && Array.isArray(cached.products)) return cached;
       return undefined;
     },
     staleTime: 5 * 60 * 1000,

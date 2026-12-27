@@ -77,7 +77,7 @@ const Navbar = ({ initialCategories }) => {
             {/* Top Header */}
             <div>
                 <div className="mx-auto flex h-14 sm:h-20 max-w-7xl items-center justify-between px-3 sm:px-4">
-                    <Link href="/" className="flex items-center shrink-0">
+                    <Link href="/" className="flex items-center shrink-0 min-h-7 sm:min-h-14">
                         {logo && <OptimizedImage src={logo} alt={siteName} width={160} height={56} loading="eager" className="h-7 sm:h-14 w-auto object-contain dark:invert" />}
                     </Link>
 
@@ -118,11 +118,11 @@ const Navbar = ({ initialCategories }) => {
                         </Link>
 
                         <a
-                            href={`tel:${mounted ? contactPhone : "+8801XXXXXXXXX"}`}
+                            href={`tel:${contactPhone || "+8801XXXXXXXXX"}`}
                             className="hidden items-center gap-1.5 rounded-lg bg-primary px-3 py-2 sm:px-4 sm:py-2.5 text-xs font-bold text-primary-foreground transition-colors hover:bg-primary/90 lg:flex shrink-0"
                         >
                             <Phone className="size-4 shrink-0" />
-                            <span>{mounted ? contactPhone : "+8809613111333"}</span>
+                            <span>{contactPhone || "+8809613111333"}</span>
                         </a>
 
                         <div className="hidden h-6 w-px bg-border lg:block" />

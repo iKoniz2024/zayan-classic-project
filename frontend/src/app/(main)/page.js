@@ -40,11 +40,11 @@ async function fetchHomeData() {
   ]);
 
   return {
-    categoriesData: categoriesData || [],
-    newArrivalsData: newArrivalsData || { products: [] },
-    bestSellingData: bestSellingData || { products: [] },
-    flashSaleData: flashSaleData || { products: [] },
-    bannersData: bannersData || [],
+    categoriesData: Array.isArray(categoriesData) ? categoriesData : undefined,
+    newArrivalsData: newArrivalsData && Array.isArray(newArrivalsData.products) ? newArrivalsData : undefined,
+    bestSellingData: bestSellingData && Array.isArray(bestSellingData.products) ? bestSellingData : undefined,
+    flashSaleData: flashSaleData && Array.isArray(flashSaleData.products) ? flashSaleData : undefined,
+    bannersData: Array.isArray(bannersData) ? bannersData : undefined,
   };
 }
 
