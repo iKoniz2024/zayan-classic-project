@@ -124,7 +124,12 @@ async function gracefulShutdown(signal, exitCode = 0) {
     try {
         stopMailWorker();
         if (httpServer) {
-            await new Promise((resolve) => httpServer.close(resolve));
+            await new Promise((resolve) => {
+                httpServer.close(resolve);
+                if (typeof httpServer.closeIdleConnections === "function") {
+                    httpServer.closeIdleConnections();
+                }
+            });
         }
         await closeDB();
     } catch (err) {
