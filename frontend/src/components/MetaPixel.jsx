@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useMemo, useRef, useState, Suspense } from "react";
 import Script from "next/script";
 import { usePathname, useSearchParams } from "next/navigation";
 import useSettings from "@/hooks/useSettings";
-import { hasTrackingConsent, trackMetaPixelEvent } from "@/utils/metaPixel";
+import { useAuth } from "@/hooks/useAuth";
+import { buildMetaAdvancedMatching, hasTrackingConsent, trackMetaPixelEvent } from "@/utils/metaPixel";
 
 function MetaPixelPageViewTracker() {
   const pathname = usePathname();
@@ -20,7 +21,9 @@ function MetaPixelPageViewTracker() {
 
 export default function MetaPixel() {
   const { metaPixels, metaPixelId } = useSettings();
+  const { user } = useAuth();
   const [mounted, setMounted] = useState(false);
+  const initSignatureRef = useRef("");
 
   useEffect(() => {
     setMounted(true);
@@ -39,9 +42,18 @@ export default function MetaPixel() {
       .filter((id) => /^\d+$/.test(id));
   }
 
-  // Ensure window.fbq queue exists before external fbevents.js loads via lazyOnload
+  const pixelKey = pixelIds.join(",");
+  const advancedMatching = useMemo(
+    () => (mounted ? buildMetaAdvancedMatching(user) : null),
+    [mounted, user]
+  );
+  const amKey = advancedMatching ? JSON.stringify(advancedMatching) : "";
+
+  // Ensure window.fbq queue exists before external fbevents.js loads via lazyOnload,
+  // and safely apply/update Advanced Matching without duplicating Pixel instances or re-firing PageView.
   useEffect(() => {
     if (!mounted || !hasTrackingConsent() || pixelIds.length === 0) return;
+
     if (!window.fbq) {
       const n = (window.fbq = function () {
         n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
@@ -51,9 +63,20 @@ export default function MetaPixel() {
       n.loaded = true;
       n.version = "2.0";
       n.queue = [];
-      pixelIds.forEach((id) => window.fbq("init", id));
     }
-  }, [mounted, pixelIds.join(",")]);
+
+    const nextSig = `${pixelKey}::${amKey}`;
+    if (initSignatureRef.current === nextSig) return;
+    initSignatureRef.current = nextSig;
+
+    pixelIds.forEach((id) => {
+      if (advancedMatching) {
+        window.fbq("init", id, advancedMatching);
+      } else {
+        window.fbq("init", id);
+      }
+    });
+  }, [mounted, pixelKey, amKey, advancedMatching]);
 
   if (!mounted || !hasTrackingConsent() || pixelIds.length === 0) {
     return null;

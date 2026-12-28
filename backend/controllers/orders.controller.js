@@ -1,4 +1,5 @@
 const { ObjectId } = require("mongodb");
+const crypto = require("crypto");
 const { getDB, getClient } = require("../config/db");
 const { sendMail, enqueueMail } = require("../config/mail");
 const { withCache, clearCache, clearCacheKeys, clearCacheByPrefix } = require("../utils/cache");
@@ -292,6 +293,9 @@ const createOrder = async (req, res) => {
         const shippingCost = deliveryArea === "inside_dhaka" ? SHIPPING_INSIDE_DHAKA : SHIPPING_OUTSIDE_DHAKA;
         const grandTotal = Number((totalPrice + shippingCost).toFixed(2));
 
+        const checkoutSessionId = (req.body?.checkoutSessionId || req.headers?.["x-checkout-session-id"] || "").trim() || null;
+        const checkoutSessionSecret = (req.body?.checkoutSessionSecret || req.headers?.["x-checkout-session-secret"] || "").trim() || null;
+
         const orderIdObj = new ObjectId();
         const order = {
             _id: orderIdObj,
@@ -307,6 +311,18 @@ const createOrder = async (req, res) => {
             paymentMethod,
             paymentStatus: "pending",
             orderStatus: "pending",
+            ...(checkoutSessionId
+                ? {
+                    abandonedConversion: {
+                        checkoutSessionId,
+                        secretHash: checkoutSessionSecret ? hashSessionSecret(checkoutSessionSecret) : null,
+                        userId: String(req.user.id),
+                        status: "pending",
+                        attempts: 0,
+                        nextAttemptAt: new Date(),
+                    },
+                }
+                : {}),
             createdAt: new Date(),
             updatedAt: new Date(),
         };
@@ -323,6 +339,12 @@ const createOrder = async (req, res) => {
         });
 
         if (duplicateOrder) {
+            await markAbandonedCheckoutConverted(db, {
+                checkoutSessionId,
+                checkoutSessionSecret,
+                userId: req.user.id,
+                orderId: duplicateOrder._id,
+            }).catch(() => {});
             return res.status(200).send({
                 message: "Order already placed",
                 insertedId: duplicateOrder._id,
@@ -341,6 +363,13 @@ const createOrder = async (req, res) => {
         clearCache("bestSellingIdsSet");
 
         // Non-blocking async background notifications
+        await markAbandonedCheckoutConverted(db, {
+            checkoutSessionId,
+            checkoutSessionSecret,
+            userId: req.user.id,
+            orderId: order._id,
+        }).catch(() => {});
+
         sendPurchaseEvent(order, req);
         sendInvoiceEmail(order).catch((err) => console.error("Error sending invoice email:", err));
 
@@ -443,6 +472,9 @@ const createGuestOrder = async (req, res) => {
         const shippingCost = deliveryArea === "inside_dhaka" ? SHIPPING_INSIDE_DHAKA : SHIPPING_OUTSIDE_DHAKA;
         const grandTotal = Number((totalPrice + shippingCost).toFixed(2));
 
+        const checkoutSessionId = (req.body?.checkoutSessionId || req.headers?.["x-checkout-session-id"] || "").trim() || null;
+        const checkoutSessionSecret = (req.body?.checkoutSessionSecret || req.headers?.["x-checkout-session-secret"] || "").trim() || null;
+
         const guestOrderIdObj = new ObjectId();
         const order = {
             _id: guestOrderIdObj,
@@ -460,6 +492,18 @@ const createGuestOrder = async (req, res) => {
             paymentMethod,
             paymentStatus: "pending",
             orderStatus: "pending",
+            ...(checkoutSessionId
+                ? {
+                    abandonedConversion: {
+                        checkoutSessionId,
+                        secretHash: checkoutSessionSecret ? hashSessionSecret(checkoutSessionSecret) : null,
+                        userId: null,
+                        status: "pending",
+                        attempts: 0,
+                        nextAttemptAt: new Date(),
+                    },
+                }
+                : {}),
             createdAt: new Date(),
             updatedAt: new Date(),
         };
@@ -476,6 +520,12 @@ const createGuestOrder = async (req, res) => {
         });
 
         if (duplicateOrder) {
+            await markAbandonedCheckoutConverted(db, {
+                checkoutSessionId,
+                checkoutSessionSecret,
+                userId: null,
+                orderId: duplicateOrder._id,
+            }).catch(() => {});
             return res.status(200).send({
                 message: "Order already placed",
                 insertedId: duplicateOrder._id,
@@ -494,6 +544,13 @@ const createGuestOrder = async (req, res) => {
         clearCache("bestSellingIdsSet");
 
         // Non-blocking async background notifications
+        await markAbandonedCheckoutConverted(db, {
+            checkoutSessionId,
+            checkoutSessionSecret,
+            userId: null,
+            orderId: order._id,
+        }).catch(() => {});
+
         sendPurchaseEvent(order, req);
         if (shippingAddress.email) {
             sendInvoiceEmail(order).catch((err) => console.error("Error sending invoice email:", err));
@@ -1341,6 +1398,273 @@ const deleteOrder = async (req, res) => {
     }
 };
 
+const ABANDONED_CHECKOUTS_COLLECTION = "abandoned_checkouts";
+
+const hashSessionSecret = (secret) => {
+    if (!secret || typeof secret !== "string") return "";
+    return crypto.createHash("sha256").update(secret).digest("hex");
+};
+
+const MAX_CONVERSION_RECOVERY_ATTEMPTS = 10;
+
+const verifySessionSecret = (secret, storedHash) => {
+    if (!storedHash || typeof storedHash !== "string") return false;
+    if (!secret || typeof secret !== "string") return false;
+    const candidate = hashSessionSecret(secret);
+    const a = Buffer.from(candidate, "hex");
+    const b = Buffer.from(storedHash, "hex");
+    if (a.length !== b.length || a.length === 0) return false;
+    return crypto.timingSafeEqual(a, b);
+};
+
+const hasCheckoutConsent = (req, consentFlag) => {
+    if (consentFlag === false) return false;
+    if (req?.cookies?.tracking_consent === "denied") return false;
+    if (req?.headers?.["x-tracking-consent"] === "denied") return false;
+    return true;
+};
+
+const markAbandonedCheckoutConverted = async (
+    db,
+    { checkoutSessionId, checkoutSessionSecret = null, secretHash = null, userId = null, orderId }
+) => {
+    if (!db || !checkoutSessionId || !orderId) return false;
+    const effectiveSecretHash = secretHash || (checkoutSessionSecret ? hashSessionSecret(checkoutSessionSecret) : null);
+
+    // Guest conversions strictly require a matching session secret hash; legacy drafts without sessionSecretHash cannot be converted by guests.
+    if (!userId && !effectiveSecretHash) {
+        await db.collection("orders").updateOne(
+            { _id: orderId, "abandonedConversion.status": "pending" },
+            { $set: { "abandonedConversion.status": "done", "abandonedConversion.completedAt": new Date() } }
+        ).catch(() => {});
+        return false;
+    }
+
+    const col = db.collection(ABANDONED_CHECKOUTS_COLLECTION);
+    const ownershipFilter = userId
+        ? (effectiveSecretHash
+            ? { $or: [{ userId: String(userId) }, { userId: null, sessionSecretHash: effectiveSecretHash }] }
+            : { userId: String(userId) })
+        : { userId: null, sessionSecretHash: effectiveSecretHash };
+
+    const filter = {
+        checkoutSessionId,
+        status: { $ne: "converted" },
+        ...ownershipFilter,
+    };
+
+    const res = await col.updateOne(filter, {
+        $set: {
+            status: "converted",
+            convertedOrderId: orderId,
+            convertedAt: new Date(),
+            updatedAt: new Date(),
+        },
+    });
+
+    await db.collection("orders").updateOne(
+        { _id: orderId, "abandonedConversion.status": "pending" },
+        { $set: { "abandonedConversion.status": "done", "abandonedConversion.completedAt": new Date() } }
+    ).catch(() => {});
+
+    return Boolean(res?.modifiedCount);
+};
+
+let recoveryInterval = null;
+let recoveryInFlight = false;
+
+const recoverPendingAbandonedConversions = async (db) => {
+    if (!db || recoveryInFlight) return 0;
+    recoveryInFlight = true;
+    let recovered = 0;
+    try {
+        const now = new Date();
+        const ordersCol = db.collection("orders");
+        const pendingOrders = await ordersCol
+            .find(
+                {
+                    "abandonedConversion.status": "pending",
+                    "abandonedConversion.nextAttemptAt": { $lte: now },
+                },
+                { projection: { _id: 1, abandonedConversion: 1 } }
+            )
+            .sort({ "abandonedConversion.nextAttemptAt": 1, createdAt: 1 })
+            .limit(50)
+            .toArray();
+
+        for (const ord of pendingOrders) {
+            const conv = ord.abandonedConversion;
+            if (!conv?.checkoutSessionId) continue;
+            try {
+                const modified = await markAbandonedCheckoutConverted(db, {
+                    checkoutSessionId: conv.checkoutSessionId,
+                    secretHash: conv.secretHash || null,
+                    userId: conv.userId || null,
+                    orderId: ord._id,
+                });
+                if (modified) recovered += 1;
+            } catch (err) {
+                const nextAttempts = Number(conv.attempts || 0) + 1;
+                const exhausted = nextAttempts >= MAX_CONVERSION_RECOVERY_ATTEMPTS;
+                const backoffMs = Math.min(60 * 60 * 1000, 60 * 1000 * Math.pow(2, nextAttempts - 1));
+                await ordersCol.updateOne(
+                    { _id: ord._id, "abandonedConversion.status": "pending" },
+                    {
+                        $set: {
+                            "abandonedConversion.attempts": nextAttempts,
+                            "abandonedConversion.lastError": String(err?.message || "Conversion recovery error").slice(0, 200),
+                            "abandonedConversion.nextAttemptAt": new Date(Date.now() + backoffMs),
+                            ...(exhausted ? { "abandonedConversion.status": "failed" } : {}),
+                        },
+                    }
+                ).catch(() => {});
+            }
+        }
+        return recovered;
+    } finally {
+        recoveryInFlight = false;
+    }
+};
+
+const startAbandonedConversionRecoveryWorker = (db) => {
+    if (!db) return;
+    recoverPendingAbandonedConversions(db).catch(() => {});
+    if (recoveryInterval) return;
+    recoveryInterval = setInterval(() => {
+        recoverPendingAbandonedConversions(db).catch(() => {});
+    }, 60 * 1000);
+    if (typeof recoveryInterval.unref === "function") {
+        recoveryInterval.unref();
+    }
+};
+
+const upsertAbandonedCheckout = async (req, res) => {
+    try {
+        const { checkoutSessionId, checkoutSessionSecret, contact, items, subtotal, consentGranted } = req.body;
+        const db = getDB();
+        const col = db.collection(ABANDONED_CHECKOUTS_COLLECTION);
+        const callerUserId = req.user?.id ? String(req.user.id) : null;
+        const secretHash = hashSessionSecret(checkoutSessionSecret);
+
+        const existing = await col.findOne(
+            { checkoutSessionId },
+            { projection: { _id: 1, userId: 1, sessionSecretHash: 1, status: 1 } }
+        );
+
+        if (existing) {
+            if (existing.userId && existing.userId !== callerUserId) {
+                return res.status(403).send({ message: "Forbidden" });
+            }
+            if (!existing.userId && !verifySessionSecret(checkoutSessionSecret, existing.sessionSecretHash)) {
+                return res.status(403).send({ message: "Forbidden" });
+            }
+            if (existing.userId && existing.sessionSecretHash && !verifySessionSecret(checkoutSessionSecret, existing.sessionSecretHash)) {
+                return res.status(403).send({ message: "Forbidden" });
+            }
+            if (existing.status === "converted") {
+                return res.status(200).send({ saved: false, status: "converted" });
+            }
+        }
+
+        const now = new Date();
+        const normalizedPhone = normalizePhoneDigits(contact.phone || "");
+        const docFields = {
+            checkoutSessionId,
+            sessionSecretHash: existing?.sessionSecretHash || secretHash,
+            userId: existing?.userId || callerUserId || null,
+            status: "abandoned",
+            contact: {
+                fullName: contact.fullName || "",
+                phone: contact.phone || "",
+                normalizedPhone,
+                email: (contact.email || "").toLowerCase(),
+                city: contact.city || "",
+                deliveryArea: contact.deliveryArea || "inside_dhaka",
+            },
+            items: items.map((i) => ({
+                productId: i.productId,
+                title: i.title || "",
+                quantity: i.quantity,
+                size: i.size || "",
+                color: i.color || "",
+                price: Number(i.price || 0),
+            })),
+            subtotal: Number(Number(subtotal || 0).toFixed(2)),
+            marketingConsent: hasCheckoutConsent(req, consentGranted),
+            updatedAt: now,
+        };
+
+        try {
+            await col.updateOne(
+                { checkoutSessionId, status: { $ne: "converted" } },
+                {
+                    $set: docFields,
+                    $setOnInsert: { createdAt: now },
+                },
+                { upsert: true }
+            );
+        } catch (err) {
+            if (err && err.code === 11000) {
+                const raceExisting = await col.findOne(
+                    { checkoutSessionId },
+                    { projection: { _id: 1, userId: 1, sessionSecretHash: 1, status: 1 } }
+                );
+                if (raceExisting?.userId && raceExisting.userId !== callerUserId) {
+                    return res.status(403).send({ message: "Forbidden" });
+                }
+                if (raceExisting && !raceExisting.userId && !verifySessionSecret(checkoutSessionSecret, raceExisting.sessionSecretHash)) {
+                    return res.status(403).send({ message: "Forbidden" });
+                }
+                if (raceExisting?.userId && raceExisting.sessionSecretHash && !verifySessionSecret(checkoutSessionSecret, raceExisting.sessionSecretHash)) {
+                    return res.status(403).send({ message: "Forbidden" });
+                }
+                if (raceExisting?.status === "converted") {
+                    return res.status(200).send({ saved: false, status: "converted" });
+                }
+                await col.updateOne(
+                    { checkoutSessionId, status: { $ne: "converted" } },
+                    { $set: docFields }
+                );
+            } else {
+                throw err;
+            }
+        }
+
+        return res.status(200).send({ saved: true, status: "abandoned" });
+    } catch (error) {
+        console.error("upsertAbandonedCheckout error:", error?.message || "Internal error");
+        return res.status(500).send({ message: "Failed to save checkout draft" });
+    }
+};
+
+const getAbandonedCheckouts = async (req, res) => {
+    try {
+        const db = getDB();
+        const col = db.collection(ABANDONED_CHECKOUTS_COLLECTION);
+        const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
+        const skip = (page - 1) * limit;
+        const statusFilter = typeof req.query.status === "string" && ["abandoned", "converted"].includes(req.query.status)
+            ? { status: req.query.status }
+            : {};
+
+        const [total, drafts] = await Promise.all([
+            col.countDocuments(statusFilter),
+            col.find(statusFilter, { projection: { sessionSecretHash: 0 } }).sort({ updatedAt: -1 }).skip(skip).limit(limit).toArray(),
+        ]);
+
+        return res.status(200).send({
+            total,
+            currentPage: page,
+            totalPages: Math.ceil(total / limit) || 1,
+            drafts,
+        });
+    } catch (error) {
+        console.error("getAbandonedCheckouts error:", error?.message || "Internal error");
+        return res.status(500).send({ message: "Failed to fetch abandoned checkouts" });
+    }
+};
+
 module.exports = {
     createOrder,
     createGuestOrder,
@@ -1353,4 +1677,9 @@ module.exports = {
     sendInvoice,
     getDashboardStats,
     deleteOrder,
+    upsertAbandonedCheckout,
+    getAbandonedCheckouts,
+    markAbandonedCheckoutConverted,
+    recoverPendingAbandonedConversions,
+    startAbandonedConversionRecoveryWorker,
 };

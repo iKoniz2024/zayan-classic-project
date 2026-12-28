@@ -125,6 +125,11 @@ const setupIndexes = async (db) => {
         await ensureIndex(ordersCollection, { "shippingAddress.phone": 1, createdAt: -1 });
         await ensureIndex(ordersCollection, { shortId: 1 }, { sparse: true });
         await ensureIndex(ordersCollection, { idempotencyKey: 1 }, { unique: true, sparse: true });
+        await ensureIndex(
+            ordersCollection,
+            { "abandonedConversion.status": 1, "abandonedConversion.nextAttemptAt": 1, createdAt: 1 },
+            { partialFilterExpression: { "abandonedConversion.status": "pending" } }
+        );
 
         // Indexes for carts, users, categories, and banners collections
         await ensureUniqueIndexSafely(cartsCollection, "userId", { userId: 1 });
@@ -150,6 +155,16 @@ const setupIndexes = async (db) => {
                 unique: true,
                 partialFilterExpression: { status: { $in: ["pending", "processing"] } },
             }
+        );
+
+        // Indexes for abandoned_checkouts collection (unique session + 14-day TTL)
+        const abandonedCheckoutsCollection = db.collection("abandoned_checkouts");
+        await ensureIndex(abandonedCheckoutsCollection, { checkoutSessionId: 1 }, { unique: true });
+        await ensureIndex(abandonedCheckoutsCollection, { status: 1, updatedAt: -1 });
+        await ensureIndex(
+            abandonedCheckoutsCollection,
+            { updatedAt: 1 },
+            { expireAfterSeconds: 14 * 24 * 60 * 60 }
         );
 
         console.log("MongoDB indexes setup successfully.");

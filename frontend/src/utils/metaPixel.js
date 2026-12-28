@@ -20,6 +20,70 @@ export const generateEventId = (eventName = "evt") => {
   return `${String(eventName).toLowerCase()}_${Date.now()}_${rand}`;
 };
 
+export const normalizeMetaPhone = (phone) => {
+  if (!phone || typeof phone !== "string") return "";
+  let cleaned = phone.replace(/\D/g, "");
+  if (!cleaned) return "";
+  if (/^01\d{9}$/.test(cleaned)) {
+    cleaned = `88${cleaned}`;
+  } else if (/^1\d{9}$/.test(cleaned)) {
+    cleaned = `880${cleaned}`;
+  }
+  return cleaned;
+};
+
+export const normalizeMetaCity = (city) => {
+  if (!city || typeof city !== "string") return "";
+  return city.trim().toLowerCase().replace(/[\s\-'.]+/g, "");
+};
+
+/**
+ * Builds Meta Pixel Advanced Matching parameters using only permitted identifiers
+ * when valid tracking consent is granted. Never logs or exposes raw PII.
+ */
+export const buildMetaAdvancedMatching = (user) => {
+  if (typeof window === "undefined" || !hasTrackingConsent() || !user || typeof user !== "object") {
+    return null;
+  }
+
+  const am = {};
+  const email = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
+  if (email && email.includes("@")) {
+    am.em = email;
+  }
+
+  const phone = normalizeMetaPhone(user.phone || "");
+  if (phone) {
+    am.ph = phone;
+  }
+
+  const fullName = typeof (user.fullName || user.name) === "string" ? (user.fullName || user.name).trim().toLowerCase() : "";
+  if (fullName) {
+    const parts = fullName.split(/\s+/).filter(Boolean);
+    if (parts[0]) am.fn = parts[0];
+    if (parts.length > 1) am.ln = parts.slice(1).join(" ");
+  }
+
+  const city = normalizeMetaCity(user.city || "");
+  if (city) {
+    am.ct = city;
+  }
+
+  const extId = user._id || user.id;
+  if (extId) {
+    am.external_id = String(extId).trim();
+  }
+
+  if (Object.keys(am).length === 0) {
+    return null;
+  }
+
+  const rawCountry = typeof user.country === "string" ? user.country.trim().toLowerCase() : "";
+  am.country = rawCountry === "bangladesh" ? "bd" : (/^[a-z]{2}$/.test(rawCountry) ? rawCountry : "bd");
+
+  return am;
+};
+
 /**
  * Helper to safely track client-side Meta Pixel events with matching eventID
  * and optional server-side CAPI relay for deduplicated tracking.

@@ -39,6 +39,28 @@ const hashPhone = (phone) => {
   return crypto.createHash("sha256").update(normalized).digest("hex");
 };
 
+const normalizeCity = (city) => {
+  if (!city || typeof city !== "string") return "";
+  return city.trim().toLowerCase().replace(/[\s\-'.]+/g, "");
+};
+
+const hashCity = (city) => {
+  const normalized = normalizeCity(city);
+  return hashData(normalized);
+};
+
+const normalizeCountry = (country) => {
+  if (!country || typeof country !== "string") return "";
+  const cleaned = country.trim().toLowerCase();
+  if (cleaned === "bangladesh") return "bd";
+  return /^[a-z]{2}$/.test(cleaned) ? cleaned : "";
+};
+
+const hashCountry = (country) => {
+  const normalized = normalizeCountry(country);
+  return hashData(normalized);
+};
+
 const hasTrackingConsent = (req) => {
   if (!req) return true;
   if (req.cookies?.tracking_consent === "denied") return false;
@@ -144,6 +166,8 @@ const sendMetaEvent = async (eventName, { eventId, eventSourceUrl, customData = 
     const hashedPhone = hashPhone(phone);
     const hashedFn = hashData(firstName);
     const hashedLn = hashData(lastName);
+    const hashedCt = hashCity(userData.city);
+    const hashedCountry = hashCountry(userData.country);
 
     const eventTime = Math.floor(Date.now() / 1000);
     const resolvedEventId = eventId || `${String(eventName).toLowerCase()}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
@@ -165,6 +189,8 @@ const sendMetaEvent = async (eventName, { eventId, eventSourceUrl, customData = 
                 ...(hashedPhone ? { ph: [hashedPhone] } : {}),
                 ...(hashedFn ? { fn: [hashedFn] } : {}),
                 ...(hashedLn ? { ln: [hashedLn] } : {}),
+                ...(hashedCt ? { ct: [hashedCt] } : {}),
+                ...(hashedCountry ? { country: [hashedCountry] } : {}),
                 ...(fbp ? { fbp } : {}),
                 ...(fbc ? { fbc } : {}),
                 ...(userIp ? { client_ip_address: userIp } : {}),
@@ -208,6 +234,8 @@ const sendPurchaseEvent = async (order, req) => {
         email: order.shippingAddress?.email || order.guestEmail || "",
         phone: order.shippingAddress?.phone || order.guestPhone || "",
         fullName: order.shippingAddress?.fullName || order.shippingAddress?.name || "",
+        city: order.shippingAddress?.city || "",
+        country: order.shippingAddress?.country || "bd",
       },
       customData: {
         currency: "BDT",
@@ -299,8 +327,12 @@ const sendTestMetaEvent = async ({ pixelId = "", testEventCode = "" } = {}, req 
 module.exports = {
   ALLOWED_CLIENT_CAPI_EVENTS,
   normalizePhone,
+  normalizeCity,
+  normalizeCountry,
   hashData,
   hashPhone,
+  hashCity,
+  hashCountry,
   sendMetaEvent,
   sendPurchaseEvent,
   sendTestMetaEvent,

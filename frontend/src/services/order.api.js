@@ -23,6 +23,11 @@ export const createGuestOrder = async (payload, idempotencyKey) => {
   return data;
 };
 
+export const saveAbandonedCheckout = async (payload) => {
+  const { data } = await axiosPublic.post("/orders/abandoned", payload);
+  return data;
+};
+
 export const trackOrder = async (payload) => {
   const { data } = await axiosPublic.post("/orders/track", payload);
   return data;

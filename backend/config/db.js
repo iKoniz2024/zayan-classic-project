@@ -55,10 +55,16 @@ async function connectDB() {
 
             db = database;
 
-            // Warm up cache, backfill legacy order shortIds, and start persistent mail worker on startup
+            // Warm up cache, backfill legacy order shortIds, and start persistent mail & conversion recovery workers on startup
             warmUpCache(database).catch(err => console.error("Startup warmup failed:", err));
             backfillOrderShortIds(database).catch(err => console.error("Order shortId backfill failed:", err));
             startMailWorker(database);
+            try {
+                const { startAbandonedConversionRecoveryWorker } = require("../controllers/orders.controller");
+                startAbandonedConversionRecoveryWorker(database);
+            } catch (err) {
+                console.error("Abandoned conversion recovery worker failed to start:", err);
+            }
 
             return db;
         } catch (err) {

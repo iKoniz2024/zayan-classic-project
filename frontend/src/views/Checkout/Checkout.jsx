@@ -12,7 +12,7 @@ import { z } from "zod";
 import { m } from "framer-motion";
 import toast from "react-hot-toast";
 import { ArrowLeft } from "lucide-react";
-import { createGuestOrder, sendOrderInvoice } from "@/services/order.api";
+import { createGuestOrder, saveAbandonedCheckout, sendOrderInvoice } from "@/services/order.api";
 import useCart from "@/hooks/useCart";
 import { Button } from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
@@ -53,8 +53,54 @@ function CheckoutSkeleton() {
 }
 
 import usePageTitle from "@/hooks/usePageTitle";
-import { trackMetaPixelEvent } from "@/utils/metaPixel";
+import { hasTrackingConsent, trackMetaPixelEvent } from "@/utils/metaPixel";
 import { trackGa4BeginCheckout, trackGa4Purchase } from "@/utils/ga4";
+
+const CHECKOUT_SESSION_KEY = "zayan_checkout_session_id";
+const CHECKOUT_SESSION_SECRET_KEY = "zayan_checkout_session_secret";
+const CHECKOUT_DRAFT_KEY = "zayan_checkout_draft";
+
+function generateSecureSessionSecret() {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
+  }
+  return "";
+}
+
+function generateSecureSessionId() {
+  if (typeof crypto !== "undefined") {
+    if (typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    if (typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  return "";
+}
+
+function isValidDraftPhone(phone) {
+  if (typeof phone !== "string") return false;
+  const trimmed = phone.trim();
+  if (!trimmed || trimmed.includes("$") || trimmed.length > 20) return false;
+  return trimmed.replace(/\D/g, "").length >= 10;
+}
+
+function isValidDraftEmail(email) {
+  if (typeof email !== "string") return false;
+  const trimmed = email.trim();
+  return Boolean(trimmed && trimmed.length <= 160 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed));
+}
 
 export default function Checkout({ children }) {
   const { siteName } = useSettings();
@@ -68,6 +114,7 @@ export default function Checkout({ children }) {
     control,
     formState: { errors },
     setError,
+    setValue,
   } = useForm({
     resolver: zodResolver(checkoutSchema),
     defaultValues: {
@@ -115,9 +162,140 @@ export default function Checkout({ children }) {
   const SHIPPING_OUTSIDE_DHAKA = 120;
 
   const watchedDeliveryArea = useWatch({ name: "deliveryArea", control });
+  const watchedFormValues = useWatch({ control });
   const isInsideDhaka = watchedDeliveryArea === "inside_dhaka";
   const shipping = isInsideDhaka ? SHIPPING_INSIDE_DHAKA : SHIPPING_OUTSIDE_DHAKA;
   const total = totalPrice + shipping;
+
+  const checkoutSessionIdRef = useRef("");
+  const checkoutSessionSecretRef = useRef("");
+  const draftRestoredRef = useRef(false);
+  const lastSavedDraftSigRef = useRef("");
+
+  const getOrCreateCheckoutSessionId = () => {
+    if (checkoutSessionIdRef.current) return checkoutSessionIdRef.current;
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.sessionStorage?.getItem(CHECKOUT_SESSION_KEY);
+        if (stored && stored.length >= 20) {
+          checkoutSessionIdRef.current = stored;
+          return stored;
+        }
+        const created = generateSecureSessionId();
+        if (created) {
+          window.sessionStorage?.setItem(CHECKOUT_SESSION_KEY, created);
+          checkoutSessionIdRef.current = created;
+          return created;
+        }
+      } catch {}
+    }
+    return "";
+  };
+
+  const getOrCreateCheckoutSessionSecret = () => {
+    if (checkoutSessionSecretRef.current) return checkoutSessionSecretRef.current;
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.sessionStorage?.getItem(CHECKOUT_SESSION_SECRET_KEY);
+        if (stored && stored.length >= 24) {
+          checkoutSessionSecretRef.current = stored;
+          return stored;
+        }
+        const created = generateSecureSessionSecret();
+        if (created) {
+          window.sessionStorage?.setItem(CHECKOUT_SESSION_SECRET_KEY, created);
+          checkoutSessionSecretRef.current = created;
+          return created;
+        }
+      } catch {}
+    }
+    return "";
+  };
+
+  // Safely restore checkout form fields from same-tab sessionStorage after accidental refresh
+  useEffect(() => {
+    if (draftRestoredRef.current || typeof window === "undefined") return;
+    draftRestoredRef.current = true;
+    try {
+      const raw = window.sessionStorage?.getItem(CHECKOUT_DRAFT_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved !== "object") return;
+      for (const field of ["fullName", "phone", "email", "address", "city", "deliveryArea"]) {
+        if (typeof saved[field] === "string" && saved[field].trim()) {
+          setValue(field, saved[field], { shouldDirty: false, shouldTouch: false });
+        }
+      }
+    } catch {}
+  }, [setValue]);
+
+  // Persist local draft & debounce-sync minimum abandoned checkout info to backend
+  useEffect(() => {
+    if (typeof window === "undefined" || !watchedFormValues) return;
+    const draftFields = {
+      fullName: String(watchedFormValues.fullName || ""),
+      phone: String(watchedFormValues.phone || ""),
+      email: String(watchedFormValues.email || ""),
+      address: String(watchedFormValues.address || ""),
+      city: String(watchedFormValues.city || ""),
+      deliveryArea: watchedFormValues.deliveryArea === "outside_dhaka" ? "outside_dhaka" : "inside_dhaka",
+    };
+
+    const hasAnyInput = Boolean(
+      draftFields.fullName.trim() ||
+      draftFields.phone.trim() ||
+      draftFields.email.trim() ||
+      draftFields.address.trim() ||
+      draftFields.city.trim()
+    );
+
+    if (hasAnyInput) {
+      try {
+        window.sessionStorage?.setItem(CHECKOUT_DRAFT_KEY, JSON.stringify(draftFields));
+      } catch {}
+    }
+
+    if (items.length === 0) return;
+    const validPhone = isValidDraftPhone(draftFields.phone);
+    const validEmail = isValidDraftEmail(draftFields.email);
+    if (!validPhone && !validEmail) return;
+
+    const sessionId = getOrCreateCheckoutSessionId();
+    const sessionSecret = getOrCreateCheckoutSessionSecret();
+    if (!sessionId || !sessionSecret) return;
+
+    const payload = {
+      checkoutSessionId: sessionId,
+      checkoutSessionSecret: sessionSecret,
+      contact: {
+        fullName: draftFields.fullName.trim().slice(0, 120),
+        phone: validPhone ? draftFields.phone.trim().slice(0, 20) : "",
+        email: validEmail ? draftFields.email.trim().slice(0, 160) : "",
+        city: draftFields.city.trim().slice(0, 80),
+        deliveryArea: draftFields.deliveryArea,
+      },
+      items: items.slice(0, 30).map((item) => ({
+        productId: String(item.productId || ""),
+        title: String(item.title || "").slice(0, 160),
+        quantity: Math.max(1, Math.min(100, Math.floor(Number(item.quantity || 1)))),
+        size: String(item.size || "").slice(0, 30),
+        color: String(item.color || "").slice(0, 40),
+        price: Number(item.price || 0),
+      })),
+      subtotal: Number(Number(totalPrice || 0).toFixed(2)),
+      consentGranted: hasTrackingConsent(),
+    };
+
+    const sig = JSON.stringify(payload);
+    if (sig === lastSavedDraftSigRef.current) return;
+
+    const timer = setTimeout(() => {
+      lastSavedDraftSigRef.current = sig;
+      saveAbandonedCheckout(payload).catch(() => {});
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, [watchedFormValues, items, totalPrice]);
 
   const trackedCheckoutKeyRef = useRef("");
   const checkoutCartKey = items.map((i) => `${i.productId}:${i.quantity}:${i.size || ""}:${i.color || ""}`).join("|");
@@ -153,6 +331,16 @@ export default function Checkout({ children }) {
     onSuccess: (data, variables) => {
       idempotencyKeyRef.current = "";
       idempotencyCartKeyRef.current = "";
+      checkoutSessionIdRef.current = "";
+      checkoutSessionSecretRef.current = "";
+      lastSavedDraftSigRef.current = "";
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage?.removeItem(CHECKOUT_SESSION_KEY);
+          window.sessionStorage?.removeItem(CHECKOUT_SESSION_SECRET_KEY);
+          window.sessionStorage?.removeItem(CHECKOUT_DRAFT_KEY);
+        } catch {}
+      }
       toast.success("Order placed successfully!");
 
       // Client-side Purchase event with matching order_<id> eventID for CAPI deduplication
@@ -221,7 +409,11 @@ export default function Checkout({ children }) {
           : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     }
 
+    const sessionId = getOrCreateCheckoutSessionId();
+    const sessionSecret = getOrCreateCheckoutSessionSecret();
     orderMutation.mutate({
+      ...(sessionId ? { checkoutSessionId: sessionId } : {}),
+      ...(sessionSecret ? { checkoutSessionSecret: sessionSecret } : {}),
       items: items.map((item) => ({
         productId: item.productId,
         quantity: item.quantity,
