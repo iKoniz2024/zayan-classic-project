@@ -84,6 +84,34 @@ export const buildMetaAdvancedMatching = (user) => {
   return am;
 };
 
+let lastGuestAmSig = "";
+
+/**
+ * Updates browser Meta Pixel Advanced Matching for guest checkout when consent is granted,
+ * without re-firing PageView or creating duplicate Pixel instances.
+ */
+export const applyMetaGuestAdvancedMatching = (user) => {
+  if (typeof window === "undefined" || !hasTrackingConsent() || !window.fbq) return false;
+  const pixelIds = Array.isArray(window.__zayanMetaPixelIds) ? window.__zayanMetaPixelIds : [];
+  if (pixelIds.length === 0) return false;
+
+  const am = buildMetaAdvancedMatching(user);
+  if (!am) return false;
+
+  const sig = `${pixelIds.join(",")}::${JSON.stringify(am)}`;
+  if (sig === lastGuestAmSig) return false;
+  lastGuestAmSig = sig;
+
+  pixelIds.forEach((id) => {
+    try {
+      window.fbq("init", id, am);
+    } catch {
+      // ignore fbq init errors
+    }
+  });
+  return true;
+};
+
 /**
  * Helper to safely track client-side Meta Pixel events with matching eventID
  * and optional server-side CAPI relay for deduplicated tracking.

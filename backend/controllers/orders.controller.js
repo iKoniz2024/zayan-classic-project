@@ -202,7 +202,7 @@ const invalidateOrderCaches = () => {
     ]);
 };
 const { buildIdQuery } = require("../utils/buildIdQuery");
-const { sendPurchaseEvent } = require("../services/metaCapi.service");
+const { sendPurchaseEvent, sendMetaEvent } = require("../services/metaCapi.service");
 
 const createOrder = async (req, res) => {
     try {
@@ -1548,7 +1548,7 @@ const upsertAbandonedCheckout = async (req, res) => {
 
         const existing = await col.findOne(
             { checkoutSessionId },
-            { projection: { _id: 1, userId: 1, sessionSecretHash: 1, status: 1 } }
+            { projection: { _id: 1, userId: 1, sessionSecretHash: 1, status: 1, metaMatchingSig: 1, metaCapiDispatchCount: 1 } }
         );
 
         if (existing) {
@@ -1568,6 +1568,27 @@ const upsertAbandonedCheckout = async (req, res) => {
 
         const now = new Date();
         const normalizedPhone = normalizePhoneDigits(contact.phone || "");
+        const normalizedEmail = (contact.email || "").trim().toLowerCase();
+        const marketingConsent = hasCheckoutConsent(req, consentGranted);
+        const matchingSig = crypto
+            .createHash("sha256")
+            .update(
+                [
+                    normalizedPhone,
+                    normalizedEmail,
+                    (contact.fullName || "").trim().toLowerCase().replace(/\s+/g, " "),
+                    (contact.city || "").trim().toLowerCase().replace(/[\s\-'.]+/g, ""),
+                ].join("|")
+            )
+            .digest("hex");
+
+        const currentDispatchCount = Number(existing?.metaCapiDispatchCount || 0);
+        const shouldDispatchCapi =
+            marketingConsent === true &&
+            Boolean(normalizedPhone || normalizedEmail) &&
+            existing?.metaMatchingSig !== matchingSig &&
+            currentDispatchCount < 3;
+
         const docFields = {
             checkoutSessionId,
             sessionSecretHash: existing?.sessionSecretHash || secretHash,
@@ -1577,7 +1598,7 @@ const upsertAbandonedCheckout = async (req, res) => {
                 fullName: contact.fullName || "",
                 phone: contact.phone || "",
                 normalizedPhone,
-                email: (contact.email || "").toLowerCase(),
+                email: normalizedEmail,
                 city: contact.city || "",
                 deliveryArea: contact.deliveryArea || "inside_dhaka",
             },
@@ -1590,7 +1611,13 @@ const upsertAbandonedCheckout = async (req, res) => {
                 price: Number(i.price || 0),
             })),
             subtotal: Number(Number(subtotal || 0).toFixed(2)),
-            marketingConsent: hasCheckoutConsent(req, consentGranted),
+            marketingConsent,
+            ...(shouldDispatchCapi
+                ? {
+                    metaMatchingSig: matchingSig,
+                    metaCapiDispatchCount: currentDispatchCount + 1,
+                }
+                : {}),
             updatedAt: now,
         };
 
@@ -1607,7 +1634,7 @@ const upsertAbandonedCheckout = async (req, res) => {
             if (err && err.code === 11000) {
                 const raceExisting = await col.findOne(
                     { checkoutSessionId },
-                    { projection: { _id: 1, userId: 1, sessionSecretHash: 1, status: 1 } }
+                    { projection: { _id: 1, userId: 1, sessionSecretHash: 1, status: 1, metaMatchingSig: 1, metaCapiDispatchCount: 1 } }
                 );
                 if (raceExisting?.userId && raceExisting.userId !== callerUserId) {
                     return res.status(403).send({ message: "Forbidden" });
@@ -1630,6 +1657,36 @@ const upsertAbandonedCheckout = async (req, res) => {
             }
         }
 
+        if (shouldDispatchCapi) {
+            const capiContents = items.map((i) => ({
+                id: String(i.productId || ""),
+                quantity: Number(i.quantity || 1),
+                item_price: Number(i.price || 0),
+            }));
+            sendMetaEvent(
+                "AddPaymentInfo",
+                {
+                    eventId: `checkout_info_${checkoutSessionId}_${matchingSig.slice(0, 12)}`,
+                    eventSourceUrl: req.headers?.referer || req.headers?.origin || "https://zayanclassic.com",
+                    userData: {
+                        email: normalizedEmail,
+                        phone: contact.phone || "",
+                        fullName: contact.fullName || "",
+                        city: contact.city || "",
+                        country: "bd",
+                    },
+                    customData: {
+                        currency: "BDT",
+                        value: Number(Number(subtotal || 0).toFixed(2)),
+                        content_type: "product",
+                        contents: capiContents,
+                        num_items: capiContents.reduce((acc, curr) => acc + curr.quantity, 0),
+                    },
+                },
+                req
+            ).catch(() => {});
+        }
+
         return res.status(200).send({ saved: true, status: "abandoned" });
     } catch (error) {
         console.error("upsertAbandonedCheckout error:", error?.message || "Internal error");
@@ -1650,7 +1707,7 @@ const getAbandonedCheckouts = async (req, res) => {
 
         const [total, drafts] = await Promise.all([
             col.countDocuments(statusFilter),
-            col.find(statusFilter, { projection: { sessionSecretHash: 0 } }).sort({ updatedAt: -1 }).skip(skip).limit(limit).toArray(),
+            col.find(statusFilter, { projection: { sessionSecretHash: 0, metaMatchingSig: 0 } }).sort({ updatedAt: -1 }).skip(skip).limit(limit).toArray(),
         ]);
 
         return res.status(200).send({

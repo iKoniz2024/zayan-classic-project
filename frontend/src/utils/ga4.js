@@ -1,7 +1,53 @@
-import { hasTrackingConsent } from "./metaPixel.js";
+import { hasTrackingConsent, normalizeMetaPhone } from "./metaPixel.js";
 
 const PURCHASED_TX_PREFIX = "zayan_ga4_purchased_";
 const purchasedTxIds = new Set();
+
+/**
+ * Builds Google GTM / Server-Side GTM / Enhanced Conversions `user_data`
+ * in readable plain-text format (Manual Configuration) when consent is granted.
+ */
+export function buildGoogleUserData(contact) {
+  if (typeof window === "undefined" || !hasTrackingConsent() || !contact || typeof contact !== "object") {
+    return null;
+  }
+
+  const userData = {};
+  const email = typeof contact.email === "string" ? contact.email.trim() : "";
+  if (email && email.includes("@")) {
+    userData.email = email;
+  }
+
+  const rawPhone = typeof contact.phone === "string" ? contact.phone.trim() : "";
+  const phoneDigits = normalizeMetaPhone(rawPhone);
+  if (phoneDigits) {
+    userData.phone_number = `+${phoneDigits}`;
+  } else if (rawPhone) {
+    userData.phone_number = rawPhone;
+  }
+
+  const fullName = typeof (contact.fullName || contact.name) === "string" ? (contact.fullName || contact.name).trim() : "";
+  const parts = fullName ? fullName.split(/\s+/).filter(Boolean) : [];
+  const addr = {};
+  if (parts[0]) addr.first_name = parts[0];
+  if (parts.length > 1) addr.last_name = parts.slice(1).join(" ");
+
+  const street = typeof contact.address === "string" ? contact.address.trim() : "";
+  if (street) addr.street = street;
+
+  const city = typeof contact.city === "string" ? contact.city.trim() : "";
+  if (city) addr.city = city;
+
+  if (Object.keys(addr).length > 0) {
+    addr.country = "BD";
+    userData.address = addr;
+  }
+
+  if (!userData.email && !userData.phone_number && !userData.address) {
+    return null;
+  }
+  return userData;
+}
 
 function toMoney(val) {
   const n = Number(val);
@@ -100,7 +146,27 @@ export function trackGa4BeginCheckout(items = [], totalValue = 0) {
   });
 }
 
-export function trackGa4Purchase({ transactionId, value = 0, shipping = 0, items = [] } = {}) {
+export function trackGa4AddPaymentInfo(items = [], totalValue = 0, contact = null, paymentType = "Cash on Delivery") {
+  if (!Array.isArray(items) || items.length === 0 || typeof window === "undefined" || !hasTrackingConsent()) {
+    return false;
+  }
+  const ga4Items = items.map((i) =>
+    buildGa4Item({ ...i, _fromCart: true }, { quantity: i.quantity || 1, size: i.size || "", color: i.color || "" })
+  );
+  const userData = contact ? buildGoogleUserData(contact) : null;
+  return pushToDataLayer({
+    event: "add_payment_info",
+    ecommerce: {
+      currency: "BDT",
+      value: toMoney(totalValue),
+      payment_type: paymentType,
+      items: ga4Items,
+    },
+    ...(userData ? { user_data: userData } : {}),
+  });
+}
+
+export function trackGa4Purchase({ transactionId, value = 0, shipping = 0, items = [], contact = null } = {}) {
   const txId = transactionId ? String(transactionId).trim() : "";
   if (!txId || typeof window === "undefined" || !hasTrackingConsent()) return false;
 
@@ -119,6 +185,7 @@ export function trackGa4Purchase({ transactionId, value = 0, shipping = 0, items
   const ga4Items = (Array.isArray(items) ? items : []).map((i) =>
     buildGa4Item({ ...i, _fromCart: true }, { quantity: i.quantity || 1, size: i.size || "", color: i.color || "" })
   );
+  const userData = contact ? buildGoogleUserData(contact) : null;
 
   return pushToDataLayer({
     event: "purchase",
@@ -129,6 +196,7 @@ export function trackGa4Purchase({ transactionId, value = 0, shipping = 0, items
       shipping: toMoney(shipping),
       items: ga4Items,
     },
+    ...(userData ? { user_data: userData } : {}),
   });
 }
 

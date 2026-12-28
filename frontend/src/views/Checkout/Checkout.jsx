@@ -53,8 +53,8 @@ function CheckoutSkeleton() {
 }
 
 import usePageTitle from "@/hooks/usePageTitle";
-import { hasTrackingConsent, trackMetaPixelEvent } from "@/utils/metaPixel";
-import { trackGa4BeginCheckout, trackGa4Purchase } from "@/utils/ga4";
+import { hasTrackingConsent, trackMetaPixelEvent, applyMetaGuestAdvancedMatching } from "@/utils/metaPixel";
+import { trackGa4BeginCheckout, trackGa4AddPaymentInfo, trackGa4Purchase } from "@/utils/ga4";
 
 const CHECKOUT_SESSION_KEY = "zayan_checkout_session_id";
 const CHECKOUT_SESSION_SECRET_KEY = "zayan_checkout_session_secret";
@@ -171,6 +171,7 @@ export default function Checkout({ children }) {
   const checkoutSessionSecretRef = useRef("");
   const draftRestoredRef = useRef(false);
   const lastSavedDraftSigRef = useRef("");
+  const lastGa4AddPaymentSigRef = useRef("");
 
   const getOrCreateCheckoutSessionId = () => {
     if (checkoutSessionIdRef.current) return checkoutSessionIdRef.current;
@@ -187,7 +188,7 @@ export default function Checkout({ children }) {
           checkoutSessionIdRef.current = created;
           return created;
         }
-      } catch {}
+      } catch { }
     }
     return "";
   };
@@ -207,7 +208,7 @@ export default function Checkout({ children }) {
           checkoutSessionSecretRef.current = created;
           return created;
         }
-      } catch {}
+      } catch { }
     }
     return "";
   };
@@ -226,7 +227,7 @@ export default function Checkout({ children }) {
           setValue(field, saved[field], { shouldDirty: false, shouldTouch: false });
         }
       }
-    } catch {}
+    } catch { }
   }, [setValue]);
 
   // Persist local draft & debounce-sync minimum abandoned checkout info to backend
@@ -252,7 +253,7 @@ export default function Checkout({ children }) {
     if (hasAnyInput) {
       try {
         window.sessionStorage?.setItem(CHECKOUT_DRAFT_KEY, JSON.stringify(draftFields));
-      } catch {}
+      } catch { }
     }
 
     if (items.length === 0) return;
@@ -291,7 +292,17 @@ export default function Checkout({ children }) {
 
     const timer = setTimeout(() => {
       lastSavedDraftSigRef.current = sig;
-      saveAbandonedCheckout(payload).catch(() => {});
+      saveAbandonedCheckout(payload).catch(() => { });
+
+      if (hasTrackingConsent()) {
+        applyMetaGuestAdvancedMatching(payload.contact);
+        const trackingContact = { ...payload.contact, address: draftFields.address.trim() };
+        const amKey = JSON.stringify(trackingContact);
+        if (lastGa4AddPaymentSigRef.current !== amKey) {
+          lastGa4AddPaymentSigRef.current = amKey;
+          trackGa4AddPaymentInfo(items, total, trackingContact);
+        }
+      }
     }, 1500);
 
     return () => clearTimeout(timer);
@@ -339,7 +350,7 @@ export default function Checkout({ children }) {
           window.sessionStorage?.removeItem(CHECKOUT_SESSION_KEY);
           window.sessionStorage?.removeItem(CHECKOUT_SESSION_SECRET_KEY);
           window.sessionStorage?.removeItem(CHECKOUT_DRAFT_KEY);
-        } catch {}
+        } catch { }
       }
       toast.success("Order placed successfully!");
 
@@ -365,6 +376,7 @@ export default function Checkout({ children }) {
         value: total,
         shipping,
         items,
+        contact: variables?.shippingAddress || null,
       });
 
       if (cart?.isDirect) {
@@ -373,11 +385,11 @@ export default function Checkout({ children }) {
         clearLocalCart();
         refetchCartCount(0);
       }
-      
+
       if (typeof window !== "undefined" && variables?.shippingAddress?.phone && data?.insertedId) {
         try {
           sessionStorage.setItem(`zayan_order_phone_${data.insertedId}`, variables.shippingAddress.phone);
-        } catch {}
+        } catch { }
       }
 
       router.push(`/orders/${data.insertedId}`);
@@ -411,6 +423,9 @@ export default function Checkout({ children }) {
 
     const sessionId = getOrCreateCheckoutSessionId();
     const sessionSecret = getOrCreateCheckoutSessionSecret();
+    if (hasTrackingConsent()) {
+      applyMetaGuestAdvancedMatching(data);
+    }
     orderMutation.mutate({
       ...(sessionId ? { checkoutSessionId: sessionId } : {}),
       ...(sessionSecret ? { checkoutSessionSecret: sessionSecret } : {}),

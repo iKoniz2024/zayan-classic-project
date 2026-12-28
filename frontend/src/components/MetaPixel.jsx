@@ -68,6 +68,7 @@ export default function MetaPixel() {
     const nextSig = `${pixelKey}::${amKey}`;
     if (initSignatureRef.current === nextSig) return;
     initSignatureRef.current = nextSig;
+    window.__zayanMetaPixelIds = pixelIds;
 
     pixelIds.forEach((id) => {
       if (advancedMatching) {
